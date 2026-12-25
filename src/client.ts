@@ -112,9 +112,18 @@ window.__ModuleLoader__.load({
     ])
     const DEFAULT_REVIEW_MODE = 'balanced'
 
+    // Local mirror of the host's mode display labels for the provenance line.
+    const REVIEW_MODE_LABELS: Readonly<Record<string, string>> = Object.freeze({
+      relaxed: 'Relaxed',
+      balanced: 'Balanced',
+      strict: 'Strict',
+      paranoid: 'Paranoid',
+      custom: 'Custom',
+    })
+
     // Mirrors the host default so a stale payload that omits the field still
     // renders and posts a valid, conservative budget.
-    const DEFAULT_MAX_REVIEWER_CALLS_PER_HOUR = 12
+    const DEFAULT_MAX_REVIEWER_CALLS_PER_HOUR = 8
 
     /** The option for one mode id; an unknown id falls back to Balanced. */
     function reviewModeOption(id: unknown): ReviewerOption {
@@ -183,8 +192,19 @@ window.__ModuleLoader__.load({
       readonly source?: NoteSource
       readonly action?: string
       readonly explanation?: string
+      readonly kind?: string
+      readonly because?: string
+      readonly provenance?: ClientProvenance
       readonly resolved?: boolean
       readonly resolution?: string
+    }
+
+    /** The bounded delivery-time provenance snapshot a note may carry. */
+    interface ClientProvenance {
+      readonly mode?: string
+      readonly kind?: string
+      readonly instructionsApplied?: boolean
+      readonly customPromptApplied?: boolean
     }
 
     /** One note source; `line` is present only when the host reported it. */
@@ -197,6 +217,9 @@ window.__ModuleLoader__.load({
     interface NotesResult {
       readonly notes: readonly unknown[]
       readonly historyCount: number
+      readonly noteCount: number
+      readonly criticalOnly: boolean
+      readonly ruleProposal: RuleProposal | null
     }
 
     /** The notes route envelope; `notes` rows are validated by `isClientNote`. */
@@ -204,6 +227,9 @@ window.__ModuleLoader__.load({
       readonly ok: true
       readonly notes: readonly unknown[]
       readonly historyCount: unknown
+      readonly noteCount?: unknown
+      readonly criticalOnly?: unknown
+      readonly ruleProposal?: unknown
     }
 
     /** The history route envelope; rows are validated by `isClientNote`. */
@@ -246,7 +272,9 @@ window.__ModuleLoader__.load({
         const payload = await response.json()
         if (!isNotesPayload(payload)) return null
         const count = isNonNegativeInteger(payload.historyCount) ? payload.historyCount : 0
-        return { notes: payload.notes, historyCount: count }
+        const noteCount = isNonNegativeInteger(payload.noteCount) ? payload.noteCount : payload.notes.length
+        const criticalOnly = payload.criticalOnly === true
+        return { notes: payload.notes, historyCount: count, noteCount, criticalOnly, ruleProposal: parseRuleProposal(payload.ruleProposal) }
       } catch (error) {
         return null
       }
@@ -268,13 +296,88 @@ window.__ModuleLoader__.load({
     /** The four resolution tags the client posts to the dismiss route. */
     type ResolutionAction = 'added_to_chat' | 'dismissed' | 'knew_it' | 'thanks'
 
+    // The browser bundle cannot import the host feedback module, so the closed
+    // dismiss-reason vocabulary and its deterministic chip sampling mirror
+    // src/feedback.ts exactly.
+    const DISMISS_REASONS = Object.freeze(['not_relevant', 'too_verbose', 'too_minor', 'incorrect', 'other'] as const)
+
+    /** One exact dismiss reason from the closed set. */
+    type DismissReason = (typeof DISMISS_REASONS)[number]
+
+    /** Human-readable label for each dismiss reason, shown on the chip row. */
+    const DISMISS_REASON_LABELS: Readonly<Record<DismissReason, string>> = Object.freeze({
+      not_relevant: 'Not relevant to this change',
+      too_verbose: 'Too long / too much detail',
+      too_minor: 'Too minor to act on',
+      incorrect: 'Points at the wrong place',
+      other: 'Something else',
+    })
+
+    /** Whether one value is exactly one of the closed dismiss reasons. */
+    function isDismissReason(value: unknown): value is DismissReason {
+      return typeof value === 'string' && DISMISS_REASONS.some((reason) => reason === value)
+    }
+
+    // The browser bundle cannot import the host feedback module, so the closed
+    // rule-proposal sentence vocabulary mirrors src/feedback.ts exactly.
+    const RULE_SENTENCES = Object.freeze({
+      not_relevant: 'Skip findings that are not relevant to the current change.',
+      too_verbose: 'Keep each note to one or two short sentences; omit background detail.',
+      too_minor: 'Raise only findings that clear a strict importance bar; skip nitpicks and minor style issues.',
+      incorrect: 'Verify each finding points at the correct source before raising it.',
+    } as const)
+
+    /** One closed dismiss reason that can carry a reviewer-instruction sentence. */
+    type RuleReasonId = keyof typeof RULE_SENTENCES
+
+    /** One validated proposal: a closed reason and its exact sentence. */
+    interface RuleProposal {
+      readonly reasonId: RuleReasonId
+      readonly sentence: string
+    }
+
+    const MAX_ADDITIONAL_INSTRUCTIONS_CHARS = 2000
+
+    /** Whether one untrusted value is a closed, exact rule proposal. */
+    function parseRuleProposal(value: unknown): RuleProposal | null {
+      if (value === null || typeof value !== 'object') return null
+      const record = value as { readonly reasonId?: unknown; readonly sentence?: unknown }
+      if (!Object.prototype.hasOwnProperty.call(value, 'reasonId')) return null
+      if (!Object.prototype.hasOwnProperty.call(value, 'sentence')) return null
+      const reasonId = record.reasonId
+      if (typeof reasonId !== 'string' || !Object.prototype.hasOwnProperty.call(RULE_SENTENCES, reasonId)) return null
+      const sentence = RULE_SENTENCES[reasonId as RuleReasonId]
+      return record.sentence === sentence ? { reasonId: reasonId as RuleReasonId, sentence } : null
+    }
+
+    /**
+     * Deterministic unsigned 32-bit FNV-1a hash of a note id. The same id always
+     * hashes to the same value, so chip sampling is stable across reloads and
+     * never uses randomness or a counter.
+     */
+    function hashNoteId(id: string): number {
+      let hash = 2166136261
+      for (let i = 0; i < id.length; i += 1) {
+        hash ^= id.charCodeAt(i)
+        hash = Math.imul(hash, 16777619)
+      }
+      return hash >>> 0
+    }
+
+    /** Whether the reason chips are sampled for this note: about one in five. */
+    function shouldSampleChips(id: string): boolean {
+      return hashNoteId(id) % 5 === 0
+    }
+
     /** Post exactly one resolution transition. Best effort: local state already moved. */
-    function resolveOnHost(sessionId: string, noteId: string, action: ResolutionAction): void {
+    function resolveOnHost(sessionId: string, noteId: string, action: ResolutionAction, reason?: DismissReason): void {
       try {
+        const body: Record<string, string> = { sessionId, noteId, action }
+        if (isDismissReason(reason)) body.reason = reason
         fetch(DISMISS_URL, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sessionId, noteId, action }),
+          body: JSON.stringify(body),
           cache: 'no-store',
           keepalive: true,
         }).catch(() => {})
@@ -335,6 +438,7 @@ window.__ModuleLoader__.load({
       readonly maxContextMessages?: unknown
       readonly maxTokens?: unknown
       readonly maxReviewerCallsPerHour?: unknown
+      readonly criticalOnly?: unknown
     }
 
     /** The config read envelope; the catalog and update members stay optional. */
@@ -416,6 +520,7 @@ window.__ModuleLoader__.load({
       | { readonly action: 'set-model'; readonly sessionId: string; readonly provider: FieldValue; readonly model: FieldValue }
       | { readonly action: 'reset-model'; readonly sessionId: string }
       | { readonly action: 'resume'; readonly sessionId: string }
+      | { readonly action: 'decline-rule-proposal'; readonly sessionId: string; readonly reasonId: RuleReasonId }
 
     /** Post exactly one bounded session action. */
     async function postSession(body: SessionAction): Promise<unknown> {
@@ -457,6 +562,7 @@ window.__ModuleLoader__.load({
       maxContextMessages: number
       maxTokens: number
       maxReviewerCallsPerHour: number
+      criticalOnly: boolean
       provider?: FieldValue
       model?: FieldValue
     }
@@ -475,6 +581,42 @@ window.__ModuleLoader__.load({
       } catch (error) {
         return { ok: false, body: null }
       }
+    }
+
+    /** Append one sentence while keeping the existing instructions verbatim. */
+    function appendRuleSentence(existing: string, sentence: string): string {
+      return existing === '' ? sentence : existing + ' ' + sentence
+    }
+
+    /** The complete config write derived from a fresh read, with at most the named overrides. */
+    function configWritePayload(config: ConfigView, overrides: { readonly additionalInstructions?: string; readonly criticalOnly?: boolean } = {}): ConfigWritePayload {
+      const mode = config.mode === 'pinned' ? 'pinned' : 'automatic'
+      const payload: ConfigWritePayload = {
+        mode,
+        reviewerMode: reviewModeOption(config.reviewerMode).id,
+        additionalInstructions: overrides.additionalInstructions !== undefined
+          ? overrides.additionalInstructions
+          : typeof config.additionalInstructions === 'string' ? config.additionalInstructions : '',
+        customReviewerPrompt: typeof config.customReviewerPrompt === 'string' ? config.customReviewerPrompt : '',
+        minDeltaChars: Number(config.minDeltaChars),
+        cooldownTurns: Number(config.cooldownTurns),
+        maxContextMessages: Number(config.maxContextMessages),
+        maxTokens: Number(config.maxTokens),
+        maxReviewerCallsPerHour: typeof config.maxReviewerCallsPerHour === 'number'
+          ? config.maxReviewerCallsPerHour
+          : DEFAULT_MAX_REVIEWER_CALLS_PER_HOUR,
+        criticalOnly: overrides.criticalOnly !== undefined ? overrides.criticalOnly : config.criticalOnly === true,
+      }
+      if (mode === 'pinned') {
+        payload.provider = typeof config.provider === 'string' ? config.provider : ''
+        payload.model = typeof config.model === 'string' ? config.model : ''
+      }
+      return payload
+    }
+
+    /** The complete config write for one rule Add, derived from a fresh read. */
+    function ruleConfigPayload(config: ConfigView, additionalInstructions: string): ConfigWritePayload {
+      return configWritePayload(config, { additionalInstructions })
     }
 
     /** The self-check route envelope; every reported member is guarded by its reader. */
@@ -614,7 +756,7 @@ window.__ModuleLoader__.load({
     }
 
     /** The value one change event carries; a targetless fallback returns the event. */
-    type FieldValue = string | ReactChangeEvent
+    type FieldValue = string | boolean | ReactChangeEvent
 
     function fieldValue(event: ReactChangeEvent | string): FieldValue {
       return isChangeEvent(event) ? event.target.value : event
@@ -670,6 +812,25 @@ window.__ModuleLoader__.load({
     /** Remove C0, DEL, C1, and bidi formatting controls from one display value. */
     function stripControls(value: unknown): string {
       return typeof value === 'string' ? value.replace(UNSAFE_TEXT_CONTROLS, '') : ''
+    }
+
+    /**
+     * The deterministic host-data provenance line for one note, or ''. Only the
+     * bounded snapshot is read; a missing or malformed snapshot renders nothing.
+     */
+    function provenanceText(note: ClientNote): string {
+      const provenance = note && note.provenance
+      if (provenance === null || typeof provenance !== 'object' || Array.isArray(provenance)) return ''
+      const mode = provenance.mode
+      const label = typeof mode === 'string' && Object.prototype.hasOwnProperty.call(REVIEW_MODE_LABELS, mode)
+        ? REVIEW_MODE_LABELS[mode]
+        : ''
+      const kind = typeof provenance.kind === 'string' ? stripControls(provenance.kind).trim() : ''
+      if (label === '' || kind === '') return ''
+      const parts = [label, kind]
+      if (provenance.instructionsApplied === true) parts.push('custom instructions applied')
+      if (provenance.customPromptApplied === true) parts.push('custom prompt applied')
+      return parts.join(' · ')
     }
 
     /**
@@ -856,8 +1017,49 @@ window.__ModuleLoader__.load({
       return ordered.slice(-MAX_RENDERED_NOTES)
     }
 
-    /** The five display tags a history row can carry. */
-    type ResolutionTag = 'active' | 'added_to_chat' | 'knew_it' | 'thanks' | 'dismissed'
+    /**
+     * The source path a visible note groups by, or null when it has no safe
+     * source. noteSourceOf trims the path but preserves its exact case.
+     */
+    function noteDigestPath(note: ClientNote): string | null {
+      const source = noteSourceOf(note)
+      return source === null ? null : source.path
+    }
+
+    /** One visible-stack group: same-path notes together, ungrouped notes alone. */
+    interface NoteGroup {
+      readonly path: string | null
+      readonly notes: readonly ClientNote[]
+    }
+
+    /**
+     * Group the ordered visible stack by exact, case-sensitive source path.
+     * Notes without a safe source path stay on their own. A group takes the
+     * position of its first member, so a fixed note set renders stably.
+     */
+    function groupNoteCards(notes: readonly ClientNote[]): NoteGroup[] {
+      const groups: NoteGroup[] = []
+      const byPath = new Map<string, { path: string; notes: ClientNote[] }>()
+      for (const note of notes) {
+        const path = noteDigestPath(note)
+        if (path === null) {
+          groups.push({ path: null, notes: [note] })
+          continue
+        }
+        const existing = byPath.get(path)
+        if (existing !== undefined) {
+          existing.notes.push(note)
+          continue
+        }
+        const group = { path, notes: [note] }
+        byPath.set(path, group)
+        groups.push(group)
+      }
+      return groups
+    }
+
+    /** The six display tags a history row can carry. */
+    type ResolutionTag = 'active' | 'added_to_chat' | 'knew_it' | 'thanks' | 'dismissed' | 'auto_closed'
 
     /** One history entry's exact resolution tag; unresolved is Active. */
     function resolutionTag(entry: ClientNote): ResolutionTag {
@@ -865,6 +1067,7 @@ window.__ModuleLoader__.load({
       if (entry.resolution === 'added_to_chat') return 'added_to_chat'
       if (entry.resolution === 'knew_it') return 'knew_it'
       if (entry.resolution === 'thanks') return 'thanks'
+      if (entry.resolution === 'auto_closed') return 'auto_closed'
       return 'dismissed'
     }
 
@@ -875,6 +1078,7 @@ window.__ModuleLoader__.load({
       if (tag === 'knew_it') return 'Knew it'
       if (tag === 'thanks') return 'Thanks'
       if (tag === 'dismissed') return 'Dismissed'
+      if (tag === 'auto_closed') return 'Closed (source touched)'
       return 'Active'
     }
 
@@ -913,42 +1117,57 @@ window.__ModuleLoader__.load({
       readonly explainOpen?: unknown
       readonly explainStatus?: unknown
       readonly explanation?: unknown
+      readonly embedded?: boolean
     }
 
     function NoteCard(props: NoteCardProps) {
       const note = props.note
+      const embedded = props.embedded === true
       const critical = note.importance === 'critical'
       const accent = critical ? 'rgba(239, 68, 68, 0.95)' : 'rgba(245, 158, 11, 0.95)'
       const source = noteSourceOf(note)
       const sourceText = source === null ? noteSourceText(note) : sourceLabel(source)
+      const provenance = provenanceText(note)
       const onOpenFile = props.onOpenFile
       const canOpen = source !== null && typeof onOpenFile === 'function'
       return h(
-        'section',
+        embedded ? 'div' : 'section',
         {
-          role: 'note',
-          'aria-label': 'You should know',
-          style: {
-            boxSizing: 'border-box',
-            width: '100%',
-            // The composer caps its card at the same variable, so the note card
-            // ends where the composer ends at every window width.
-            maxWidth: 'var(--dsh-composer-card-max-width, 952px)',
-            display: 'flex',
-            alignItems: 'flex-start',
-            gap: 10,
-            padding: '9px 12px',
-            borderRadius: 10,
-            border: '1px solid rgba(127, 127, 127, 0.25)',
-            borderLeft: `3px solid ${accent}`,
-            background: 'rgba(127, 127, 127, 0.08)',
-            color: 'inherit',
-            fontSize: 13,
-            lineHeight: 1.45,
-          },
+          role: embedded ? 'group' : 'note',
+          'aria-label': embedded ? 'Related note' : 'You should know',
+          style: embedded
+            ? {
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 10,
+                padding: '6px 0 0',
+                marginTop: 6,
+                borderTop: '1px solid rgba(127, 127, 127, 0.2)',
+                color: 'inherit',
+                fontSize: 13,
+                lineHeight: 1.45,
+              }
+            : {
+                boxSizing: 'border-box',
+                width: '100%',
+                // The composer caps its card at the same variable, so the note card
+                // ends where the composer ends at every window width.
+                maxWidth: 'var(--dsh-composer-card-max-width, 952px)',
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 10,
+                padding: '9px 12px',
+                borderRadius: 10,
+                border: '1px solid rgba(127, 127, 127, 0.25)',
+                borderLeft: `3px solid ${accent}`,
+                background: 'rgba(127, 127, 127, 0.08)',
+                color: 'inherit',
+                fontSize: 13,
+                lineHeight: 1.45,
+              },
         },
         h('div', { style: { flex: 1, minWidth: 0 } },
-          h('div', {
+          embedded ? null : h('div', {
             style: {
               display: 'flex',
               alignItems: 'center',
@@ -959,6 +1178,10 @@ window.__ModuleLoader__.load({
             },
           }, critical ? 'You should know · critical' : 'You should know'),
           h('div', { dir: 'auto', style: { whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, stripControls(note.note)),
+          provenance === '' ? null : h('div', {
+            'aria-label': 'Provenance',
+            style: { marginTop: 3, fontSize: 11, opacity: 0.75 },
+          }, provenance),
           h('div', { style: { display: 'flex', gap: 10, marginTop: 5, flexWrap: 'wrap' } },
             h('button', {
               type: 'button',
@@ -1108,6 +1331,7 @@ window.__ModuleLoader__.load({
       const accent = critical ? 'rgba(239, 68, 68, 0.95)' : 'rgba(245, 158, 11, 0.95)'
       const source = noteSourceOf(entry)
       const sourceText = source === null ? noteSourceText(entry) : sourceLabel(source)
+      const provenance = provenanceText(entry)
       const onOpenFile = props.onOpenFile
       const canOpen = source !== null && typeof onOpenFile === 'function'
       const timestamp = formatTimestamp(entry.createdAt)
@@ -1136,6 +1360,10 @@ window.__ModuleLoader__.load({
             h('span', { style: { fontWeight: 400, opacity: 0.8 } }, critical ? 'critical' : 'high'),
             timestamp === '' ? null : h('span', { style: { fontWeight: 400, opacity: 0.8 } }, timestamp)),
           h('div', { dir: 'auto', style: { whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, stripControls(entry.note)),
+          provenance === '' ? null : h('div', {
+            'aria-label': 'Provenance',
+            style: { marginTop: 3, fontSize: 11, opacity: 0.75 },
+          }, provenance),
           sourceText === '' ? null : h('div', { style: { display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: 6, marginTop: 3, fontSize: 11 } },
             canOpen
               ? h('button', {
@@ -1222,6 +1450,8 @@ window.__ModuleLoader__.load({
       readonly sessionId: string
       readonly notes: ClientNote[]
       readonly historyCount: number
+      readonly noteCount: number
+      readonly criticalOnly: boolean
     }
 
     /** One rendered history set, bound to the session it was fetched for. */
@@ -1246,6 +1476,37 @@ window.__ModuleLoader__.load({
       readonly byNote: Record<string, ExplainEntry>
     }
 
+    /** The sampled dismiss-reason row, bound to the session that owned the note. */
+    interface DockChipView {
+      readonly sessionId: string
+      readonly noteId: string
+    }
+
+    /** The pending rule-proposal card state, bound to the session it came from. */
+    interface DockRuleView {
+      readonly sessionId: string
+      readonly proposal: RuleProposal | null
+      readonly checked: boolean
+      readonly overLimit: boolean
+      readonly busy: boolean
+      readonly error: string
+      readonly suppressedKey: string
+    }
+
+    function ruleKey(proposal: RuleProposal): string {
+      return proposal.reasonId + '\n' + proposal.sentence
+    }
+
+    const EMPTY_RULE_VIEW: DockRuleView = {
+      sessionId: '',
+      proposal: null,
+      checked: false,
+      overLimit: false,
+      busy: false,
+      error: '',
+      suppressedKey: '',
+    }
+
     /** The dock's owner props: one session id and the composer faces it may use. */
     interface YouShouldKnowDockProps {
       readonly sessionId?: unknown
@@ -1260,20 +1521,39 @@ window.__ModuleLoader__.load({
       // the visible notes from that binding means a session switch stops
       // rendering the old notes in the same render, before the new poll
       // resolves, instead of waiting for the next async update.
-      const [view, setView] = useState<DockView>({ sessionId: '', notes: [], historyCount: 0 })
+      const [view, setView] = useState<DockView>({ sessionId: '', notes: [], historyCount: 0, noteCount: 0, criticalOnly: false })
       const [historyOpen, setHistoryOpen] = useState(false)
       const [historyView, setHistoryView] = useState<DockHistoryView>({ sessionId: '', entries: [] })
       const [historyRevision, setHistoryRevision] = useState(0)
       // Per-note Explain view (open/loading/error/text), bound to the session.
       const [explainView, setExplainView] = useState<DockExplainView>({ sessionId: '', byNote: {} })
+      // The sampled dismiss-reason row is page state; a session switch drops it.
+      const [chipView, setChipView] = useState<DockChipView>({ sessionId: '', noteId: '' })
+      const [ruleView, setRuleView] = useState<DockRuleView>(EMPTY_RULE_VIEW)
+      // The critical-only state comes from each notes payload; busy and error
+      // stay page state around the full-config write.
+      const [criticalBusy, setCriticalBusy] = useState(false)
+      const [criticalError, setCriticalError] = useState('')
       const notes = view.sessionId === sessionId ? view.notes : []
       const historyCount = view.sessionId === sessionId ? view.historyCount : 0
+      const noteCount = view.sessionId === sessionId ? view.noteCount : 0
+      const criticalOnly = view.sessionId === sessionId ? view.criticalOnly : false
       const entries = historyView.sessionId === sessionId ? historyView.entries : []
       const explainByNote: Record<string, ExplainEntry> = explainView.sessionId === sessionId ? explainView.byNote : {}
+      const chipNoteId = chipView.sessionId === sessionId ? chipView.noteId : ''
+      const activeRuleView = ruleView.sessionId === sessionId ? ruleView : null
+      const ruleProposal = activeRuleView === null ? null : activeRuleView.proposal
+      const ruleOverLimit = activeRuleView === null ? false : activeRuleView.overLimit
+      const ruleBusy = activeRuleView === null ? false : activeRuleView.busy
+      const ruleError = activeRuleView === null ? '' : activeRuleView.error
 
       useEffect(() => {
+        // Clear the previous session's chip row so returning to that session
+        // never resurrects it.
+        setChipView((current) => (current.sessionId === '' || current.sessionId === sessionId ? current : { sessionId: '', noteId: '' }))
+        setRuleView((current) => (current.sessionId === sessionId ? current : EMPTY_RULE_VIEW))
         if (sessionId === '') {
-          setView({ sessionId: '', notes: [], historyCount: 0 })
+          setView({ sessionId: '', notes: [], historyCount: 0, noteCount: 0, criticalOnly: false })
           return undefined
         }
         const resolved = resolvedSet(sessionId)
@@ -1288,11 +1568,25 @@ window.__ModuleLoader__.load({
             sessionId,
             notes: next.notes.filter((note): note is ClientNote => isClientNote(note) && !resolved.has(note.id)),
             historyCount: next.historyCount,
+            noteCount: next.noteCount,
+            criticalOnly: next.criticalOnly,
+          })
+          setRuleView((current) => {
+            const base = current.sessionId === sessionId ? current : EMPTY_RULE_VIEW
+            const nextProposal = next.ruleProposal
+            if (nextProposal === null) {
+              if (base.proposal === null && base.suppressedKey === '') return base
+              return { ...base, proposal: null, checked: false, overLimit: false, error: '', suppressedKey: '' }
+            }
+            const key = ruleKey(nextProposal)
+            if (base.suppressedKey === key) return base.proposal === null ? base : { ...base, proposal: null }
+            if (base.proposal !== null && ruleKey(base.proposal) === key) return base
+            return { ...base, sessionId, proposal: nextProposal, checked: false, overLimit: false, busy: false, error: '', suppressedKey: '' }
           })
         }
 
         // Drop any other session's notes synchronously, then start polling.
-        setView((current) => (current.sessionId === sessionId ? current : { sessionId, notes: [], historyCount: 0 }))
+        setView((current) => (current.sessionId === sessionId ? current : { sessionId, notes: [], historyCount: 0, noteCount: 0, criticalOnly: false }))
         poll()
         timer = setInterval(poll, POLL_MS)
         const onVisibility = () => {
@@ -1305,6 +1599,30 @@ window.__ModuleLoader__.load({
           document.removeEventListener('visibilitychange', onVisibility)
         }
       }, [sessionId])
+
+      // Check the fetched instructions when a proposal appears so an already
+      // full instruction field explains and disables Add before any click.
+      const ruleProposalId = ruleProposal === null ? '' : ruleProposal.reasonId
+      const ruleProposalSentence = ruleProposal === null ? '' : ruleProposal.sentence
+      useEffect(() => {
+        if (sessionId === '' || ruleProposalId === '' || ruleProposalSentence === '') return undefined
+        const owner = sessionId
+        const key = ruleProposalId + '\n' + ruleProposalSentence
+        let cancelled = false
+        const check = async () => {
+          const payload = await fetchConfig()
+          if (cancelled || payload === null) return
+          setRuleView((current) => {
+            if (current.sessionId !== owner || current.proposal === null || ruleKey(current.proposal) !== key) return current
+            const existing = typeof payload.config.additionalInstructions === 'string' ? payload.config.additionalInstructions : ''
+            const overLimit = appendRuleSentence(existing, current.proposal.sentence).length > MAX_ADDITIONAL_INSTRUCTIONS_CHARS
+            if (current.checked && current.overLimit === overLimit) return current
+            return { ...current, checked: true, overLimit }
+          })
+        }
+        check()
+        return () => { cancelled = true }
+      }, [sessionId, ruleProposalId, ruleProposalSentence])
 
       // History is read only while its panel is open: opening it fetches once,
       // and a resolve bumps the revision for exactly one more read. A stale
@@ -1346,6 +1664,8 @@ window.__ModuleLoader__.load({
             sessionId: owner,
             notes: current.notes.filter((item) => item.id !== noteId),
             historyCount: Math.max(current.historyCount, current.notes.length),
+            noteCount: Math.max(0, current.noteCount - 1),
+            criticalOnly: current.criticalOnly,
           }
           : current))
       }
@@ -1364,7 +1684,22 @@ window.__ModuleLoader__.load({
         const owner = sessionId
         markResolved(note.id)
         resolveOnHost(owner, note.id, 'dismissed')
+        if (owner !== '' && shouldSampleChips(note.id)) {
+          setChipView({ sessionId: owner, noteId: note.id })
+        }
         setHistoryRevision((revision) => revision + 1)
+      }
+
+      /** Post one closed reason for the sampled dismissal, fenced to its owner. */
+      function annotateDismissReason(reason: DismissReason) {
+        const owner = chipView.sessionId
+        if (owner === '' || owner !== sessionId) return
+        const noteId = chipView.noteId
+        if (noteId === '') return
+        resolveOnHost(owner, noteId, 'dismissed', reason)
+        setChipView((current) => (current.sessionId === owner && current.noteId === noteId
+          ? { sessionId: '', noteId: '' }
+          : current))
       }
 
       /** Apply one feedback resolution locally, then best-effort to the host. */
@@ -1412,14 +1747,136 @@ window.__ModuleLoader__.load({
         })
       }
 
-      const visible = orderNoteCards(notes)
+      /** Add the pending rule sentence through one fresh, complete config write. */
+      async function addRuleProposal() {
+        const owner = sessionId
+        const current = activeRuleView
+        const proposal = current === null ? null : current.proposal
+        if (owner === '' || current === null || proposal === null) return
+        if (current.busy || (current.checked && current.overLimit)) return
+        const key = ruleKey(proposal)
+        const owns = (state: DockRuleView) => state.sessionId === owner && state.proposal !== null && ruleKey(state.proposal) === key
+        setRuleView((state) => (owns(state) ? { ...state, busy: true, error: '' } : state))
+        const payload = await fetchConfig()
+        if (payload === null) {
+          setRuleView((state) => (owns(state) ? { ...state, busy: false, error: 'Could not read the current instructions.' } : state))
+          return
+        }
+        const existing = typeof payload.config.additionalInstructions === 'string' ? payload.config.additionalInstructions : ''
+        const instructions = appendRuleSentence(existing, proposal.sentence)
+        if (instructions.length > MAX_ADDITIONAL_INSTRUCTIONS_CHARS) {
+          setRuleView((state) => (owns(state) ? { ...state, busy: false, checked: true, overLimit: true } : state))
+          return
+        }
+        const result = await postConfig(ruleConfigPayload(payload.config, instructions))
+        if (result.ok && result.body !== null && result.body.ok === true) {
+          setRuleView((state) => (owns(state)
+            ? { ...state, proposal: null, busy: false, checked: false, overLimit: false, error: '', suppressedKey: key }
+            : state))
+          return
+        }
+        const error = result.body !== null && typeof result.body.error === 'string' ? result.body.error : 'request-failed'
+        setRuleView((state) => (owns(state) ? { ...state, busy: false, error: 'Add failed: ' + error } : state))
+      }
+
+      /** Decline the pending rule proposal on the session route. */
+      async function declineRuleProposal() {
+        const owner = sessionId
+        const current = activeRuleView
+        const proposal = current === null ? null : current.proposal
+        if (owner === '' || current === null || proposal === null || current.busy) return
+        const key = ruleKey(proposal)
+        const owns = (state: DockRuleView) => state.sessionId === owner && state.proposal !== null && ruleKey(state.proposal) === key
+        setRuleView((state) => (owns(state) ? { ...state, busy: true, error: '' } : state))
+        const result = await postSession({ action: 'decline-rule-proposal', sessionId: owner, reasonId: proposal.reasonId })
+        if (result !== null && typeof result === 'object' && 'ok' in result && result.ok === true) {
+          setRuleView((state) => (owns(state)
+            ? { ...state, proposal: null, busy: false, checked: false, overLimit: false, error: '', suppressedKey: key }
+            : state))
+          return
+        }
+        const error = result !== null && typeof result === 'object' && 'error' in result && typeof result.error === 'string' ? result.error : 'request-failed'
+        setRuleView((state) => (owns(state) ? { ...state, busy: false, error: 'Decline failed: ' + error } : state))
+      }
+
+      /** Flip critical-only through the complete config write so no volatile field is lost. */
+      async function toggleCriticalOnly() {
+        if (criticalBusy) return
+        const owner = sessionId
+        const next = !criticalOnly
+        setCriticalBusy(true)
+        setCriticalError('')
+        const payload = await fetchConfig()
+        if (payload === null) {
+          setCriticalBusy(false)
+          setCriticalError('Could not read the current config.')
+          return
+        }
+        const result = await postConfig(configWritePayload(payload.config, { criticalOnly: next }))
+        if (result.ok && result.body !== null && result.body.ok === true) {
+          setView((current) => (current.sessionId === owner ? { ...current, criticalOnly: next } : current))
+          setCriticalBusy(false)
+          return
+        }
+        const error = result.body !== null && typeof result.body.error === 'string' ? result.body.error : 'request-failed'
+        setCriticalBusy(false)
+        setCriticalError('Critical only failed: ' + error)
+      }
+
+      const visible = orderNoteCards(criticalOnly ? notes.filter((note) => note.importance === 'critical') : notes)
+      const hidden = noteCount - visible.length
       if (sessionId === '') return null
 
       // No note and no history is a real state, and it must leave no trace: an
       // empty banner above the composer would add a label, a border and a gap
       // with nothing to report. The dock renders nothing until a note or a
       // history entry exists, then the full stack below returns.
-      if (visible.length === 0 && !historyOpen && historyCount === 0) return null
+      if (visible.length === 0 && hidden === 0 && !historyOpen && historyCount === 0 && ruleProposal === null) return null
+
+      const noteCardProps = (note: ClientNote, embedded: boolean) => ({
+        note,
+        embedded,
+        onOpenFile: props.onOpenFile,
+        onAddToChat: () => {
+          // The rendered note set carries its owning session, so a stale card
+          // never writes into a newer session's draft. The composer action
+          // face and its draft snapshot arrive as standard/owner props; a
+          // missing face simply does nothing.
+          const owner = view.sessionId
+          if (owner !== sessionId) return
+          addToChat(note)
+        },
+        onDismiss: () => {
+          // Resolve the session that owns the rendered note set, never a newer
+          // session that might have arrived with the props.
+          const owner = view.sessionId
+          if (owner !== sessionId) return
+          dismissNote(note)
+        },
+        onKnewIt: () => {
+          if (view.sessionId !== sessionId) return
+          resolveFeedback(note, 'knew_it')
+        },
+        onThanks: () => {
+          if (view.sessionId !== sessionId) return
+          resolveFeedback(note, 'thanks')
+        },
+        onExplain: () => {
+          if (view.sessionId !== sessionId) return
+          explainNote(note)
+        },
+        onRetryExplain: () => {
+          if (view.sessionId !== sessionId) return
+          explainNote(note, true)
+        },
+        explainOpen: (explainByNote[note.id] || {}).open === true,
+        explainStatus: (explainByNote[note.id] || {}).status || 'idle',
+        explanation: (() => {
+          const local = explainByNote[note.id] || {}
+          if (typeof local.text === 'string' && local.text !== '') return local.text
+          return typeof note.explanation === 'string' ? note.explanation : ''
+        })(),
+      })
 
       // The wrapper mirrors the composer's own root: the note column sits inside
       // the same side clearance and caps at the same composer card width, so it
@@ -1434,8 +1891,20 @@ window.__ModuleLoader__.load({
             maxWidth: 'var(--dsh-composer-card-max-width, 952px)',
             display: 'flex',
             justifyContent: 'flex-end',
+            alignItems: 'center',
+            gap: 8,
           },
-        }, h('button', {
+        },
+        h('button', {
+          type: 'button',
+          onClick: () => toggleCriticalOnly(),
+          'aria-pressed': criticalOnly,
+          'aria-label': 'Critical only',
+          title: 'Show only critical notes',
+          disabled: criticalBusy,
+          style: { border: 'none', background: 'none', color: 'inherit', opacity: criticalBusy ? 0.4 : 0.65, cursor: 'pointer', fontSize: 11, padding: '0 2px' },
+        }, 'Critical only'),
+        h('button', {
           type: 'button',
           onClick: () => setHistoryOpen((current) => !current),
           'aria-expanded': historyOpen,
@@ -1443,6 +1912,23 @@ window.__ModuleLoader__.load({
           title: 'Notification history',
           style: { border: 'none', background: 'none', color: 'inherit', opacity: 0.65, cursor: 'pointer', fontSize: 11, padding: '0 2px' },
         }, historyOpen ? 'Hide history' : 'History')),
+        criticalOnly && hidden > 0
+          ? h('div', {
+            role: 'status',
+            style: { display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 4, fontSize: 11, opacity: 0.75 },
+          },
+          h('span', null, `${hidden} non-critical notes hidden`),
+          h('button', {
+            type: 'button',
+            onClick: () => toggleCriticalOnly(),
+            'aria-label': 'Show all notes',
+            disabled: criticalBusy,
+            style: { border: 'none', background: 'none', color: 'inherit', opacity: criticalBusy ? 0.4 : 0.65, cursor: 'pointer', fontSize: 11, padding: '0 2px' },
+          }, 'Show all'))
+          : null,
+        criticalError !== ''
+          ? h('div', { role: 'alert', style: { fontSize: 11, opacity: 0.8 } }, criticalError)
+          : null,
         historyOpen
           ? h('div', {
             role: 'group',
@@ -1458,50 +1944,116 @@ window.__ModuleLoader__.load({
               onDismiss: dismissNote,
             })))
           : null,
-        visible.map((note) => h(NoteCard, {
-          key: note.id,
-          note,
-          onOpenFile: props.onOpenFile,
-          onAddToChat: () => {
-            // The rendered note set carries its owning session, so a stale card
-            // never writes into a newer session's draft. The composer action
-            // face and its draft snapshot arrive as standard/owner props; a
-            // missing face simply does nothing.
-            const owner = view.sessionId
-            if (owner !== sessionId) return
-            addToChat(note)
+        groupNoteCards(visible).map((group) => {
+          if (group.path === null || group.notes.length === 1) {
+            const note = group.notes[0]
+            return h(NoteCard, { key: 'note:' + note.id, ...noteCardProps(note, false) })
+          }
+          // A digest shares one frame and one accent: any critical member makes
+          // the whole card critical, while every member keeps its own actions.
+          const critical = group.notes.some((member) => member.importance === 'critical')
+          const accent = critical ? 'rgba(239, 68, 68, 0.95)' : 'rgba(245, 158, 11, 0.95)'
+          return h('section', {
+            key: 'digest:' + group.path,
+            role: 'note',
+            'aria-label': 'You should know',
+            style: {
+              boxSizing: 'border-box',
+              width: '100%',
+              maxWidth: 'var(--dsh-composer-card-max-width, 952px)',
+              display: 'flex',
+              flexDirection: 'column',
+              padding: '9px 12px',
+              borderRadius: 10,
+              border: '1px solid rgba(127, 127, 127, 0.25)',
+              borderLeft: `3px solid ${accent}`,
+              background: 'rgba(127, 127, 127, 0.08)',
+              color: 'inherit',
+              fontSize: 13,
+              lineHeight: 1.45,
+            },
           },
-          onDismiss: () => {
-            // Resolve the session that owns the rendered note set, never a newer
-            // session that might have arrived with the props.
-            const owner = view.sessionId
-            if (owner !== sessionId) return
-            dismissNote(note)
+            h('div', {
+              style: { fontWeight: 600, color: accent, marginBottom: 2 },
+            }, `You should know · ${group.notes.length} notes on ${group.path}`),
+            h('div', { style: { display: 'flex', flexDirection: 'column' } },
+              group.notes.map((note) => h(NoteCard, { key: note.id, ...noteCardProps(note, true) }))))
+        }),
+        ruleProposal === null
+          ? null
+          : h('section', {
+            role: 'region',
+            'aria-label': 'Rule proposal',
+            style: {
+              boxSizing: 'border-box',
+              width: '100%',
+              maxWidth: 'var(--dsh-composer-card-max-width, 952px)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+              padding: '9px 12px',
+              borderRadius: 10,
+              border: '1px solid rgba(127, 127, 127, 0.25)',
+              background: 'rgba(127, 127, 127, 0.08)',
+              color: 'inherit',
+              fontSize: 13,
+              lineHeight: 1.45,
+            },
           },
-          onKnewIt: () => {
-            if (view.sessionId !== sessionId) return
-            resolveFeedback(note, 'knew_it')
-          },
-          onThanks: () => {
-            if (view.sessionId !== sessionId) return
-            resolveFeedback(note, 'thanks')
-          },
-          onExplain: () => {
-            if (view.sessionId !== sessionId) return
-            explainNote(note)
-          },
-          onRetryExplain: () => {
-            if (view.sessionId !== sessionId) return
-            explainNote(note, true)
-          },
-          explainOpen: (explainByNote[note.id] || {}).open === true,
-          explainStatus: (explainByNote[note.id] || {}).status || 'idle',
-          explanation: (() => {
-            const local = explainByNote[note.id] || {}
-            if (typeof local.text === 'string' && local.text !== '') return local.text
-            return typeof note.explanation === 'string' ? note.explanation : ''
-          })(),
-        })))
+            h('div', { style: { fontWeight: 600 } }, 'Add this rule to your reviewer instructions?'),
+            h('div', { dir: 'auto', style: { whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, ruleProposal.sentence),
+            ruleOverLimit
+              ? h('div', { role: 'alert', style: { fontSize: 12 } },
+                `Adding this rule would exceed the ${MAX_ADDITIONAL_INSTRUCTIONS_CHARS}-character instruction limit.`)
+              : ruleError === ''
+                ? null
+                : h('div', { role: 'alert', style: { fontSize: 12 } }, ruleError),
+            h('div', { style: { display: 'flex', gap: 10, marginTop: 2, flexWrap: 'wrap' } },
+              h('button', {
+                type: 'button',
+                onMouseDown: keepComposerFocus,
+                disabled: ruleBusy || ruleOverLimit,
+                onClick: () => addRuleProposal(),
+                style: { ...CARD_BUTTON_STYLE, opacity: ruleBusy || ruleOverLimit ? 0.4 : 0.9 },
+              }, 'Add to instructions'),
+              h('button', {
+                type: 'button',
+                onMouseDown: keepComposerFocus,
+                disabled: ruleBusy,
+                onClick: () => declineRuleProposal(),
+                style: CARD_BUTTON_STYLE,
+              }, 'Not now'))),
+        chipNoteId === ''
+          ? null
+          : h('div', {
+            role: 'group',
+            'aria-label': 'Dismiss reason',
+            style: {
+              boxSizing: 'border-box',
+              width: '100%',
+              maxWidth: 'var(--dsh-composer-card-max-width, 952px)',
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'flex-end',
+              gap: 4,
+            },
+          }, DISMISS_REASONS.map((reason) => h('button', {
+            key: reason,
+            type: 'button',
+            onClick: () => annotateDismissReason(reason),
+            title: DISMISS_REASON_LABELS[reason],
+            'aria-label': DISMISS_REASON_LABELS[reason],
+            style: {
+              border: '1px solid rgba(127, 127, 127, 0.35)',
+              borderRadius: 999,
+              background: 'none',
+              color: 'inherit',
+              opacity: 0.8,
+              cursor: 'pointer',
+              fontSize: 11,
+              padding: '2px 8px',
+            },
+          }, DISMISS_REASON_LABELS[reason]))))
     }
 
     const FIELD_STYLE = { display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 2, padding: '4px 6px' }
@@ -1539,6 +2091,7 @@ window.__ModuleLoader__.load({
       maxContextMessages: FieldValue
       maxTokens: FieldValue
       maxReviewerCallsPerHour: FieldValue
+      criticalOnly: FieldValue
     }
 
     /** The Plugins page face this card mounts under; the card reads no member yet. */
@@ -1579,7 +2132,7 @@ window.__ModuleLoader__.load({
      * @param props.actions - the Plugins page face for this bundle.
      */
     function YouShouldKnowSettings(props: SettingsProps) {
-      const [form, setForm] = useState<SettingsForm>({ mode: 'automatic', provider: '', model: '', reviewerMode: DEFAULT_REVIEW_MODE, additionalInstructions: '', customReviewerPrompt: '', minDeltaChars: '', cooldownTurns: '', maxContextMessages: '', maxTokens: '', maxReviewerCallsPerHour: '' })
+      const [form, setForm] = useState<SettingsForm>({ mode: 'automatic', provider: '', model: '', reviewerMode: DEFAULT_REVIEW_MODE, additionalInstructions: '', customReviewerPrompt: '', minDeltaChars: '', cooldownTurns: '', maxContextMessages: '', maxTokens: '', maxReviewerCallsPerHour: '', criticalOnly: false })
       const [config, setConfig] = useState<ConfigView | null>(null)
       const [catalog, setCatalog] = useState<ProviderCatalog>({ providers: [] })
       const [writable, setWritable] = useState(false)
@@ -1626,6 +2179,7 @@ window.__ModuleLoader__.load({
             maxReviewerCallsPerHour: typeof payload.config.maxReviewerCallsPerHour === 'number'
               ? String(payload.config.maxReviewerCallsPerHour)
               : String(DEFAULT_MAX_REVIEWER_CALLS_PER_HOUR),
+            criticalOnly: payload.config.criticalOnly === true,
           })
         }
         refresh()
@@ -1675,6 +2229,7 @@ window.__ModuleLoader__.load({
           maxContextMessages: Number(form.maxContextMessages),
           maxTokens: Number(form.maxTokens),
           maxReviewerCallsPerHour: Number(form.maxReviewerCallsPerHour),
+          criticalOnly: checkedValue(form.criticalOnly),
         }
         if (form.mode === 'pinned') {
           payload.provider = form.provider
@@ -1962,6 +2517,15 @@ window.__ModuleLoader__.load({
             onChange: (event: ReactChangeEvent) => update('maxReviewerCallsPerHour', fieldValue(event)),
           })),
         h('p', { style: { margin: '2px 0 0', fontSize: 12, opacity: 0.8 } }, 'Sliding one-hour cap per session, from 1 to 60. A skipped review makes no model call.'),
+        h('label', { style: { display: 'block', fontSize: 12, marginTop: 8 } },
+          h('input', {
+            type: 'checkbox',
+            checked: checkedValue(form.criticalOnly),
+            disabled,
+            'aria-label': 'Critical only',
+            onChange: (event: ReactChangeEvent) => update('criticalOnly', checkedValue(event)),
+          }),
+          ' Critical only'),
         h('button', { type: 'button', style: BUTTON_STYLE, disabled: disabled || saving, onClick: save }, 'Save'),
         status !== '' ? h('p', { style: { margin: '4px 0 0', fontSize: 12, opacity: 0.8 } }, status) : null,
         disabled ? h('p', { style: { margin: '4px 0 0', fontSize: 12, opacity: 0.8 } }, 'Host settings are read-only, so this form cannot save.') : null,

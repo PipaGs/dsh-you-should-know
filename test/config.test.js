@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createConfigHandlers, createEngine, createFetchHandlers, normalizeConfig } from '../lib/core.js'
+import { Config } from '../lib/index.js'
 
 const ROW_ID = 'you-should-know'
 
@@ -98,8 +99,9 @@ test('GET config returns the live config, a sorted deduped catalog, and writabil
     cooldownTurns: 2,
     maxContextMessages: 12,
     maxTokens: 768,
-    maxReviewerCallsPerHour: 12,
+    maxReviewerCallsPerHour: 8,
     recentCheckDiagnostics: false,
+    criticalOnly: false,
   })
   assert.deepEqual(body.catalog, {
     providers: [
@@ -174,8 +176,9 @@ test('POST automatic clears the pinned route, persists the row patch, and update
     cooldownTurns: 4,
     maxContextMessages: 6,
     maxTokens: 256,
-    maxReviewerCallsPerHour: 12,
+    maxReviewerCallsPerHour: 8,
     recentCheckDiagnostics: false,
+    criticalOnly: false,
   })
 })
 
@@ -199,11 +202,12 @@ test('POST pinned validates through resolveModelInfo before persistence and upda
     additionalInstructions: '',
     customReviewerPrompt: '',
     minDeltaChars: 1200,
-    cooldownTurns: 3,
+    cooldownTurns: 5,
     maxContextMessages: 12,
     maxTokens: 300,
-    maxReviewerCallsPerHour: 12,
+    maxReviewerCallsPerHour: 8,
     recentCheckDiagnostics: false,
+    criticalOnly: false,
   })
 })
 
@@ -434,4 +438,72 @@ test('the status and session routes never leak the custom reviewer prompt', asyn
   assert.equal(statusText.includes(secret), false)
   assert.equal(sessionText.includes(secret), false)
   assert.equal('customReviewerPrompt' in JSON.parse(statusText), false)
+})
+
+test('a full-config POST with criticalOnly round-trips through GET and preserves every other volatile field', async () => {
+  const { engine } = engineWith()
+  const settings = settingsDouble()
+  const handlers = handlersFor(engine, { settings })
+  const payload = {
+    mode: 'automatic',
+    reviewerMode: 'paranoid',
+    additionalInstructions: 'Prefer small, plain changes.',
+    customReviewerPrompt: 'Custom reviewer profile.',
+    minDeltaChars: 640,
+    cooldownTurns: 9,
+    maxContextMessages: 15,
+    maxTokens: 512,
+    maxReviewerCallsPerHour: 17,
+    recentCheckDiagnostics: true,
+    criticalOnly: true,
+  }
+  const response = await post(handlers, payload)
+  assert.equal(response.status, 200)
+  const body = await response.json()
+  assert.deepEqual(body.config, {
+    mode: 'automatic',
+    reviewerMode: 'paranoid',
+    additionalInstructions: 'Prefer small, plain changes.',
+    customReviewerPrompt: 'Custom reviewer profile.',
+    minDeltaChars: 640,
+    cooldownTurns: 9,
+    maxContextMessages: 15,
+    maxTokens: 512,
+    maxReviewerCallsPerHour: 17,
+    recentCheckDiagnostics: true,
+    criticalOnly: true,
+  })
+  assert.deepEqual(settings.replaces[0].section, {
+    reviewerMode: 'paranoid',
+    additionalInstructions: 'Prefer small, plain changes.',
+    customReviewerPrompt: 'Custom reviewer profile.',
+    minDeltaChars: 640,
+    cooldownTurns: 9,
+    maxContextMessages: 15,
+    maxTokens: 512,
+    maxReviewerCallsPerHour: 17,
+    recentCheckDiagnostics: true,
+    criticalOnly: true,
+  })
+  const read = await (await get(handlers)).json()
+  assert.deepEqual(read.config, body.config)
+  assert.deepEqual(engine.config(), normalizeConfig(payload).config)
+})
+
+test('POST rejects a non-boolean criticalOnly without persisting or changing the engine', async () => {
+  const { engine } = engineWith()
+  const settings = settingsDouble()
+  const handlers = handlersFor(engine, { settings })
+  const response = await post(handlers, { mode: 'automatic', criticalOnly: 'yes' })
+  assert.equal(response.status, 400)
+  assert.deepEqual(await response.json(), { ok: false, error: 'invalid-config' })
+  assert.deepEqual(settings.replaces, [])
+  assert.deepEqual(settings.updates, [])
+  assert.equal(engine.config().criticalOnly, false)
+})
+
+test('the Config schema declares criticalOnly as a volatile boolean defaulting to false', () => {
+  assert.equal(Config({}).criticalOnly.get(), false)
+  assert.equal(Config({ criticalOnly: true }).criticalOnly.get(), true)
+  assert.throws(() => Config({ criticalOnly: 'yes' }))
 })

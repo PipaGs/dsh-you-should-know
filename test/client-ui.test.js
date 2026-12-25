@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
+import { DISMISS_REASONS, DISMISS_REASON_LABELS, RULE_SENTENCES, hashNoteId, shouldSampleChips } from '../lib/feedback.js'
 
 const SOURCE_URL = new URL('../lib/client.js', import.meta.url)
 
@@ -493,7 +494,8 @@ test('Save posts the exact bounded config for the selected route', async () => {
     cooldownTurns: 7,
     maxContextMessages: 4,
     maxTokens: 512,
-    maxReviewerCallsPerHour: 12,
+    maxReviewerCallsPerHour: 8,
+    criticalOnly: false,
   })
   view.unmount()
 })
@@ -535,6 +537,7 @@ test('a read-only host disables every control and explains why', async () => {
   await flushAsync()
   assert.equal(findByAria(view.output, 'Pinned model').props.disabled, true)
   assert.equal(findByAria(view.output, 'Minimum turn delta').props.disabled, true)
+  assert.equal(findByAria(view.output, 'Critical only').props.disabled, true)
   assert.equal(buttonByText(view.output, 'Save').props.disabled, true)
   assert.match(textOf(view.output), /read-only/i)
   view.unmount()
@@ -2306,6 +2309,140 @@ test('Knew it and Thanks post their exact resolutions and remove the card', asyn
   view.unmount()
 })
 
+// --- v0.6.0 dismiss reason chips ----------------------------------------------
+
+test('chips render only for sampled note ids and never block or undo the dismiss', async () => {
+  const env = await loadBundle({
+    backend: notesBackend([
+      { id: 'n-sample', note: 'Sampled finding.', importance: 'high', createdAt: 1 },
+      { id: 'n-nosample', note: 'Unsampled finding.', importance: 'high', createdAt: 2 },
+    ]),
+    allowIntervals: true,
+  })
+  const view = env.runtime.mount(env.dockComponent().component, { sessionId: 's-1' })
+  await flushAsync()
+  const posts = () => env.calls
+    .filter((call) => call.url === 'api/dsh-you-should-know/dismiss')
+    .map((call) => JSON.parse(call.init.body))
+
+  let cards = findAll(view.output, 'section')
+  assert.equal(cards.length, 2)
+  assert.match(textOf(cards[0]), /Sampled finding\./, 'the sampled note renders oldest first')
+  assert.match(textOf(cards[1]), /Unsampled finding\./)
+
+  buttonByText(cards[1], 'Dismiss').props.onClick()
+  assert.equal(findAll(view.output, 'section').length, 1, 'the non-sampled dismiss hides its note immediately')
+  assert.equal(findByAria(view.output, 'Dismiss reason'), null, 'a non-sampled note shows no chip row')
+  assert.equal(textOf(view.output).includes('Not relevant to this change'), false, 'no chip label renders for a non-sampled note')
+  assert.deepEqual(posts(), [{ sessionId: 's-1', noteId: 'n-nosample', action: 'dismissed' }])
+  assert.equal('reason' in posts()[0], false, 'the immediate dismiss posts no reason key')
+
+  cards = findAll(view.output, 'section')
+  assert.equal(cards.length, 1)
+  buttonByText(cards[0], 'Dismiss').props.onClick()
+  assert.equal(findAll(view.output, 'section').length, 0, 'the sampled note leaves the active stack before any chip click')
+  const group = findByAria(view.output, 'Dismiss reason')
+  assert.ok(group, 'the sampled note shows a chip row after its reason-free dismiss')
+  const chips = findAll(group, 'button')
+  assert.deepEqual(chips.map((chip) => textOf(chip)), [
+    'Not relevant to this change',
+    'Too long / too much detail',
+    'Too minor to act on',
+    'Points at the wrong place',
+    'Something else',
+  ])
+  assert.deepEqual(posts(), [
+    { sessionId: 's-1', noteId: 'n-nosample', action: 'dismissed' },
+    { sessionId: 's-1', noteId: 'n-sample', action: 'dismissed' },
+  ])
+
+  buttonByText(group, 'Too long / too much detail').props.onClick()
+  await flushAsync()
+  assert.equal(findAll(view.output, 'section').length, 0, 'the chip annotation never undoes or reopens the dismiss')
+  assert.deepEqual(posts(), [
+    { sessionId: 's-1', noteId: 'n-nosample', action: 'dismissed' },
+    { sessionId: 's-1', noteId: 'n-sample', action: 'dismissed' },
+    { sessionId: 's-1', noteId: 'n-sample', action: 'dismissed', reason: 'too_verbose' },
+  ])
+  view.unmount()
+
+  for (const action of ['knew_it', 'thanks', 'added_to_chat']) {
+    const composer = createComposer('s-1')
+    const other = await loadBundle({
+      backend: notesBackend([{ id: 'n-sample', note: 'Sampled finding.', importance: 'high', createdAt: 1 }]),
+      allowIntervals: true,
+    })
+    const otherView = other.runtime.mount(other.dockComponent().component, {
+      sessionId: 's-1',
+      inputActions: composer.inputActions,
+      input: { draft: '' },
+    })
+    await flushAsync()
+    if (action === 'knew_it') buttonByText(otherView.output, 'Knew it').props.onClick()
+    else if (action === 'thanks') buttonByText(otherView.output, 'Thanks').props.onClick()
+    else buttonByText(otherView.output, 'Add to chat').props.onClick()
+    await flushAsync()
+    assert.equal(findByAria(otherView.output, 'Dismiss reason'), null, action + ' resolutions never show dismiss chips')
+    assert.equal(textOf(otherView.output).includes('Too long / too much detail'), false, action + ' resolution shows no reason labels')
+    const actionPosts = other.calls
+      .filter((call) => call.url === 'api/dsh-you-should-know/dismiss')
+      .map((call) => JSON.parse(call.init.body))
+    assert.deepEqual(actionPosts, [{ sessionId: 's-1', noteId: 'n-sample', action }])
+    otherView.unmount()
+  }
+})
+
+test('client chip labels and sampling parity with the host feedback module', async () => {
+  const ids = [
+    'n-sample',
+    'n-nosample',
+    'n-1',
+    'n-2',
+    'n-old',
+    'n-new',
+    ...Array.from({ length: 16 }, (_, index) => `s-1:n-${index}`),
+  ]
+  assert.ok(ids.some((id) => shouldSampleChips(id)), 'the parity sample covers a host-sampled id')
+  assert.ok(ids.some((id) => !shouldSampleChips(id)), 'the parity sample covers a host-unsampled id')
+
+  for (const id of ids) {
+    const env = await loadBundle({
+      backend: notesBackend([{ id, note: 'Parity finding.', importance: 'high', createdAt: 1 }]),
+      allowIntervals: true,
+    })
+    const view = env.runtime.mount(env.dockComponent().component, { sessionId: 's-1' })
+    await flushAsync()
+    buttonByText(view.output, 'Dismiss').props.onClick()
+    const group = findByAria(view.output, 'Dismiss reason')
+    assert.equal(group !== null, shouldSampleChips(id), 'sampling for ' + id + ' matches host hash ' + hashNoteId(id))
+    if (group !== null) {
+      const expected = DISMISS_REASONS.map((reason) => DISMISS_REASON_LABELS[reason])
+      assert.deepEqual(findAll(group, 'button').map((button) => textOf(button)), expected, 'chip labels match the host table for ' + id)
+    }
+    view.unmount()
+  }
+
+  const sampledId = ids.find((id) => shouldSampleChips(id))
+  for (const reason of DISMISS_REASONS) {
+    const env = await loadBundle({
+      backend: notesBackend([{ id: sampledId, note: 'Parity finding.', importance: 'high', createdAt: 1 }]),
+      allowIntervals: true,
+    })
+    const view = env.runtime.mount(env.dockComponent().component, { sessionId: 's-1' })
+    await flushAsync()
+    buttonByText(view.output, 'Dismiss').props.onClick()
+    const group = findByAria(view.output, 'Dismiss reason')
+    assert.ok(group, 'the sampled id renders the chip row')
+    buttonByText(group, DISMISS_REASON_LABELS[reason]).props.onClick()
+    await flushAsync()
+    const posts = env.calls
+      .filter((call) => call.url === 'api/dsh-you-should-know/dismiss')
+      .map((call) => JSON.parse(call.init.body))
+    assert.deepEqual(posts.at(-1), { sessionId: 's-1', noteId: sampledId, action: 'dismissed', reason }, 'the ' + reason + ' chip posts the host wire id')
+    view.unmount()
+  }
+})
+
 test('Explain is collapsed by default, expands inline, and reuses the cached text', async () => {
   const explainPosts = []
   const env = await loadBundle({
@@ -2383,6 +2520,63 @@ test('a note that already carries an explanation expands it without a request', 
   view.unmount()
 })
 
+test('a note renders its delivery-time provenance line without a model call', async () => {
+  const env = await loadBundle({
+    backend: notesBackend([{
+      id: 'n-1',
+      note: 'One important thing.',
+      importance: 'high',
+      createdAt: 1,
+      provenance: { mode: 'balanced', kind: 'defect', instructionsApplied: true, customPromptApplied: true },
+    }]),
+    allowIntervals: true,
+  })
+  const view = env.runtime.mount(env.dockComponent().component, { sessionId: 's-1' })
+  await flushAsync()
+  const provenance = findByAria(view.output, 'Provenance')
+  assert.ok(provenance, 'the provenance line renders with the note')
+  const text = textOf(provenance)
+  assert.ok(text.includes('Balanced'), 'the line uses the capitalized mode label')
+  assert.ok(text.includes('defect'), 'the line names the finding kind')
+  assert.ok(text.includes('custom instructions applied'))
+  assert.ok(text.includes('custom prompt applied'))
+  assert.equal(text.includes('balanced'), false, 'the line never shows the raw mode id')
+  assert.equal(env.calls.filter((call) => call.url === 'api/dsh-you-should-know/explain').length, 0)
+  view.unmount()
+})
+
+test('a legacy note without provenance renders no provenance line and stays usable', async () => {
+  const env = await loadBundle({
+    backend: notesBackend([{ id: 'n-legacy', note: 'Legacy finding.', importance: 'high', createdAt: 1 }]),
+    allowIntervals: true,
+  })
+  const view = env.runtime.mount(env.dockComponent().component, { sessionId: 's-1' })
+  await flushAsync()
+  assert.equal(findByAria(view.output, 'Provenance'), null, 'no snapshot renders no provenance line')
+  assert.match(textOf(view.output), /Legacy finding/)
+  assert.ok(buttonByText(view.output, 'Dismiss'), 'the legacy note stays actionable')
+  view.unmount()
+})
+
+test('a malformed provenance snapshot renders nothing and never crashes', async () => {
+  const env = await loadBundle({
+    backend: notesBackend([{
+      id: 'n-bad',
+      note: 'Still usable.',
+      importance: 'high',
+      createdAt: 1,
+      provenance: { mode: 'not-a-mode', kind: 42, instructionsApplied: 'yes' },
+    }]),
+    allowIntervals: true,
+  })
+  const view = env.runtime.mount(env.dockComponent().component, { sessionId: 's-1' })
+  await flushAsync()
+  assert.equal(findByAria(view.output, 'Provenance'), null)
+  assert.match(textOf(view.output), /Still usable/)
+  assert.ok(buttonByText(view.output, 'Dismiss'))
+  view.unmount()
+})
+
 test('History renders every resolution state distinctly and shows a bounded explanation', async () => {
   const env = await loadBundle({
     backend: historyBackend({
@@ -2419,7 +2613,7 @@ test('the settings card renders and posts the hourly reviewer-call budget', asyn
   await flushAsync()
   const field = findByAria(view.output, 'Max reviewer calls per hour')
   assert.ok(field, 'the budget field renders')
-  assert.equal(field.props.value, '12', 'the conservative host default is shown')
+  assert.equal(field.props.value, '8', 'the conservative host default is shown')
   field.props.onChange({ target: { value: '24' } })
   buttonByText(view.output, 'Save').props.onClick()
   await flushAsync()
@@ -2702,4 +2896,431 @@ test('the human-only card actions never write or send a composer draft', async (
     assert.deepEqual(composer.sent, [], label + ' must not send')
     view.unmount()
   }
+})
+
+// --- Rule proposal card -------------------------------------------------------
+
+const RULE_SENTENCE = 'Keep each note to one or two short sentences; omit background detail.'
+
+/** A backend that serves a polled rule proposal and the full config snapshot. */
+function ruleBackend(options = {}) {
+  const config = {
+    mode: 'automatic',
+    reviewerMode: 'balanced',
+    additionalInstructions: '',
+    customReviewerPrompt: '',
+    minDeltaChars: 1200,
+    cooldownTurns: 3,
+    maxContextMessages: 12,
+    maxTokens: 768,
+    maxReviewerCallsPerHour: 8,
+    criticalOnly: false,
+    ...(options.config || {}),
+  }
+  return async (url, init = {}) => {
+    if (url.startsWith('api/dsh-you-should-know/notes')) {
+      const body = { ok: true, notes: options.notes || [], historyCount: 0 }
+      if ('ruleProposal' in options) body.ruleProposal = options.ruleProposal
+      return { status: 200, body }
+    }
+    if (url.startsWith('api/dsh-you-should-know/config')) {
+      if (init.method === 'POST') return { status: 200, body: { ok: true, config } }
+      return { status: 200, body: { ok: true, writable: true, config } }
+    }
+    return { status: 200, body: { ok: true } }
+  }
+}
+
+test('the rule proposal card renders the exact sentence for every closed reason and offers both human actions', async () => {
+  for (const [reasonId, sentence] of Object.entries(RULE_SENTENCES)) {
+    const env = await loadBundle({
+      backend: ruleBackend({ ruleProposal: { reasonId, sentence } }),
+      allowIntervals: true,
+    })
+    const view = env.runtime.mount(env.dockComponent().component, { sessionId: 's-rule' })
+    await flushAsync()
+    assert.ok(view.output, 'a proposal renders even without notes or history')
+    assert.ok(textOf(view.output).includes(sentence), 'the card shows the exact host sentence for ' + reasonId)
+    assert.ok(buttonByText(view.output, 'Add to instructions'), 'the card offers Add to instructions')
+    assert.ok(buttonByText(view.output, 'Not now'), 'the card offers Not now')
+    view.unmount()
+  }
+  assert.deepEqual(RULE_SENTENCES.too_verbose, RULE_SENTENCE)
+})
+
+test('an invalid or mismatched rule proposal renders no card and writes nothing', async () => {
+  const invalid = [
+    undefined,
+    null,
+    { reasonId: 'other', sentence: RULE_SENTENCE },
+    { reasonId: 'toString', sentence: RULE_SENTENCE },
+    { reasonId: 'too_verbose', sentence: 'A sentence the host never authored.' },
+    { reasonId: 'too_verbose' },
+    { sentence: RULE_SENTENCE },
+  ]
+  for (const ruleProposal of invalid) {
+    const env = await loadBundle({
+      backend: ruleBackend(ruleProposal === undefined ? {} : { ruleProposal }),
+      allowIntervals: true,
+    })
+    const view = env.runtime.mount(env.dockComponent().component, { sessionId: 's-rule' })
+    await flushAsync()
+    assert.equal(view.output, null, 'an invalid proposal leaves no dock trace: ' + JSON.stringify(ruleProposal))
+    assert.equal(env.calls.filter((call) => call.init.method === 'POST').length, 0)
+    view.unmount()
+  }
+})
+
+test('the Add action is disabled and shows the 2000-character limit when the sentence cannot fit', async () => {
+  const env = await loadBundle({
+    backend: ruleBackend({
+      ruleProposal: { reasonId: 'too_verbose', sentence: RULE_SENTENCE },
+      config: { additionalInstructions: 'x'.repeat(2000) },
+    }),
+    allowIntervals: true,
+  })
+  const view = env.runtime.mount(env.dockComponent().component, { sessionId: 's-rule' })
+  await flushAsync(5)
+  const add = buttonByText(view.output, 'Add to instructions')
+  assert.ok(add)
+  assert.equal(add.props.disabled, true, 'overflowing Add is disabled')
+  assert.ok(textOf(view.output).includes('2000'), 'the card states the 2000-character limit')
+  add.props.onClick()
+  await flushAsync(3)
+  assert.equal(env.calls.filter((call) => call.init.method === 'POST').length, 0, 'overflow never posts a config write')
+  view.unmount()
+})
+
+// --- Critical-only filter ---------------------------------------------------
+
+test('the critical-only toggle hides non-critical cards, shows the honest hidden count, and writes through the full-config round-trip', async () => {
+  const config = {
+    mode: 'pinned',
+    provider: 'alpha',
+    model: 'a-model',
+    reviewerMode: 'strict',
+    additionalInstructions: 'Keep this.',
+    customReviewerPrompt: 'Custom prompt.',
+    minDeltaChars: 1300,
+    cooldownTurns: 6,
+    maxContextMessages: 9,
+    maxTokens: 700,
+    maxReviewerCallsPerHour: 5,
+    criticalOnly: false,
+  }
+  const expectedPayload = (criticalOnly) => ({ ...config, criticalOnly })
+  const unresolved = [
+    { id: 'n-critical', note: 'Critical finding.', importance: 'critical', createdAt: 1 },
+    { id: 'n-high-1', note: 'High finding one.', importance: 'high', createdAt: 2 },
+    { id: 'n-high-2', note: 'High finding two.', importance: 'high', createdAt: 3 },
+  ]
+  const configPosts = []
+  // The host filters notes() when criticalOnly is on, so its payload can hold
+  // fewer notes than noteCount. A resolved note remains in historyCount 4, but
+  // noteCount 3 is the unresolved total that drives the hidden indicator.
+  let stored = { ...config }
+  const backend = async (url, init = {}) => {
+    if (url.startsWith('api/dsh-you-should-know/notes')) {
+      const notes = stored.criticalOnly
+        ? unresolved.filter((note) => note.importance === 'critical')
+        : unresolved
+      return { status: 200, body: { ok: true, notes, historyCount: 4, noteCount: unresolved.length, criticalOnly: stored.criticalOnly === true } }
+    }
+    if (url === 'api/dsh-you-should-know/config' && init.method === 'POST') {
+      const posted = JSON.parse(init.body)
+      configPosts.push(posted)
+      stored = { ...stored, ...posted }
+      return { status: 200, body: { ok: true, config: stored, catalog: { providers: [{ id: 'alpha', models: ['a-model'] }] } } }
+    }
+    if (url === 'api/dsh-you-should-know/config') {
+      return { status: 200, body: { ok: true, writable: true, config: stored, catalog: { providers: [{ id: 'alpha', models: ['a-model'] }] } } }
+    }
+    return { status: 200, body: { ok: true } }
+  }
+  const env = await loadBundle({ allowIntervals: true, backend })
+  const view = env.runtime.mount(env.dockComponent().component, { sessionId: 's-1' })
+  await flushAsync()
+  assert.equal(findAll(view.output, 'section').length, 3, 'the unresolved notes render before filtering')
+  assert.equal(findByAria(view.output, 'Critical only').props['aria-pressed'], false)
+  assert.equal(textOf(view.output).includes('non-critical notes hidden'), false)
+  assert.equal(configPosts.length, 0)
+
+  findByAria(view.output, 'Critical only').props.onClick()
+  await flushAsync()
+  assert.deepEqual(configPosts, [expectedPayload(true)], 'the dock toggle posts every volatile field with criticalOnly on')
+  let cards = findAll(view.output, 'section')
+  assert.equal(cards.length, 1, 'only the critical card remains')
+  assert.ok(textOf(cards[0]).includes('Critical finding.'))
+  assert.ok(!textOf(view.output).includes('High finding one.'), 'the non-critical card is hidden')
+  assert.ok(textOf(view.output).includes('2 non-critical notes hidden'), 'the count uses unresolved noteCount, not historyCount: 3 minus 1 visible')
+  assert.ok(!textOf(view.output).includes('3 non-critical notes hidden'))
+  assert.equal(findByAria(view.output, 'Critical only').props['aria-pressed'], true)
+
+  env.runIntervals()
+  await flushAsync()
+  cards = findAll(view.output, 'section')
+  assert.equal(cards.length, 1, 'the host-filtered poll returns only the critical note')
+  assert.ok(textOf(view.output).includes('2 non-critical notes hidden'), 'the hidden count stays honest when the host returns only the filtered notes')
+
+  const showAll = findByAria(view.output, 'Show all notes')
+  assert.ok(showAll, 'the hidden indicator offers a way to turn the filter off')
+  showAll.props.onClick()
+  await flushAsync()
+  assert.deepEqual(configPosts, [expectedPayload(true), expectedPayload(false)], 'turning the filter off posts every volatile field with criticalOnly off')
+  assert.equal(textOf(view.output).includes('non-critical notes hidden'), false, 'the indicator disappears with the filter')
+  env.runIntervals()
+  await flushAsync()
+  assert.equal(findAll(view.output, 'section').length, 3, 'all unresolved notes return on the next poll')
+
+  env.runIntervals()
+  await flushAsync()
+  assert.equal(findAll(view.output, 'section').length, 3, 'the next poll keeps the non-critical cards visible')
+
+  findByAria(view.output, 'Critical only').props.onClick()
+  await flushAsync()
+  assert.equal(findAll(view.output, 'section').length, 1, 'the dock toggle hides non-critical cards again')
+  env.runIntervals()
+  await flushAsync()
+  assert.equal(findAll(view.output, 'section').length, 1, 'the filtered cards stay hidden after the next poll')
+  findByAria(view.output, 'Critical only').props.onClick()
+  await flushAsync()
+  assert.equal(textOf(view.output).includes('non-critical notes hidden'), false, 'turning the filter off removes the indicator')
+  env.runIntervals()
+  await flushAsync()
+  assert.equal(findAll(view.output, 'section').length, 3, 'the dock toggle shows every card again on the next poll')
+  assert.deepEqual(configPosts.slice(2), [expectedPayload(true), expectedPayload(false)])
+  assert.ok(findByAria(view.output, 'Critical only'), 'the dock toggle stays available with the full list')
+  view.unmount()
+
+  const settings = env.runtime.mount(env.cardComponent().component, { connection: env.connection })
+  await flushAsync()
+  const checkbox = findByAria(settings.output, 'Critical only')
+  assert.ok(checkbox, 'the settings checkbox exists')
+  assert.equal(checkbox.props.type, 'checkbox')
+  assert.equal(checkbox.props.checked, false)
+  checkbox.props.onChange({ target: { checked: true } })
+  buttonByText(settings.output, 'Save').props.onClick()
+  await flushAsync()
+  assert.deepEqual(configPosts[configPosts.length - 1], expectedPayload(true), 'the settings checkbox posts the same full config')
+  settings.unmount()
+
+  const reloaded = env.runtime.mount(env.cardComponent().component, { connection: env.connection })
+  await flushAsync()
+  assert.equal(findByAria(reloaded.output, 'Critical only').props.checked, true, 'a fresh settings read reflects the saved criticalOnly value')
+  reloaded.unmount()
+
+  const fresh = await loadBundle({ allowIntervals: true, backend })
+  const remounted = fresh.runtime.mount(fresh.dockComponent().component, { sessionId: 's-1' })
+  await flushAsync()
+  assert.equal(findByAria(remounted.output, 'Critical only').props['aria-pressed'], true, 'a persisted criticalOnly renders the dock toggle pressed on a fresh mount')
+  assert.equal(findAll(remounted.output, 'section').length, 1, 'the first poll returns only the critical note')
+  assert.ok(textOf(remounted.output).includes('2 non-critical notes hidden'), 'a fresh mount shows the hidden indicator from noteCount')
+  assert.equal(fresh.calls.filter((call) => call.url === 'api/dsh-you-should-know/config').length, 0, 'the dock reads criticalOnly from the notes payload, not a config request')
+  remounted.unmount()
+})
+
+test('the digest groups same-path notes and keeps every per-note action', async () => {
+  const active = [
+    { id: 'n-a1', note: 'First finding on alpha.', importance: 'high', createdAt: 1, source: { path: 'src/alpha.js', line: 3 } },
+    { id: 'n-b1', note: 'Finding on beta.', importance: 'high', createdAt: 2, source: { path: 'src/beta.js' } },
+    { id: 'n-a2', note: 'Second finding on alpha.', importance: 'critical', createdAt: 3, source: { path: 'src/alpha.js', line: 9 } },
+    { id: 'n-p1', note: 'Plain finding one.', importance: 'high', createdAt: 4 },
+    { id: 'n-p2', note: 'Plain finding two.', importance: 'high', createdAt: 5 },
+    { id: 'n-case', note: 'Upper-case path finding.', importance: 'high', createdAt: 6, source: { path: 'src/Alpha.js' } },
+    { id: 'n-g1', note: 'Gamma finding one.', importance: 'high', createdAt: 7, source: { path: 'src/gamma.js' } },
+    { id: 'n-g2', note: 'Gamma finding two.', importance: 'high', createdAt: 8, source: { path: 'src/gamma.js' } },
+  ]
+  const resolved = new Set()
+  const dismissPosts = []
+  const explainPosts = []
+  const backend = async (url, init = {}) => {
+    if (url.startsWith('api/dsh-you-should-know/notes')) {
+      const notes = active.filter((note) => !resolved.has(note.id))
+      return { status: 200, body: { ok: true, notes, historyCount: 0, noteCount: notes.length, criticalOnly: false } }
+    }
+    if (url === 'api/dsh-you-should-know/dismiss') {
+      const body = JSON.parse(init.body)
+      dismissPosts.push(body)
+      resolved.add(body.noteId)
+      return { status: 200, body: { ok: true } }
+    }
+    if (url.startsWith('api/dsh-you-should-know/explain')) {
+      const body = JSON.parse(init.body)
+      explainPosts.push(body)
+      return { status: 200, body: { ok: true, explanation: 'Explanation for ' + body.noteId } }
+    }
+    return { status: 200, body: { ok: true } }
+  }
+  const composer = createComposer('s-1')
+  const env = await loadBundle({ backend, allowIntervals: true })
+  const view = env.runtime.mount(env.dockComponent().component, {
+    sessionId: 's-1',
+    inputActions: composer.inputActions,
+    input: { draft: '' },
+  })
+  await flushAsync()
+
+  const titled = (node, title) => findAll(node, 'button').filter((button) => button.props.title === title)
+  const sectionWith = (text) => findAll(view.output, 'section').find((section) => textOf(section).includes(text)) || null
+  const digest = (path, count = 2) => {
+    const header = `You should know · ${count} notes on ${path}`
+    return sectionWith(header)
+  }
+
+  assert.equal(findAll(view.output, 'section').length, 6, 'two digests and four single cards')
+  const alpha = digest('src/alpha.js')
+  assert.ok(alpha, 'two notes sharing a path render one digest')
+  assert.ok(textOf(alpha).includes('First finding on alpha.'), 'the digest keeps the first member text')
+  assert.ok(textOf(alpha).includes('Second finding on alpha.'), 'the digest keeps the second member text')
+  assert.equal(textOf(alpha).includes('Finding on beta.'), false, 'a different path never joins the digest')
+  assert.equal(alpha.props.style.borderLeft.includes('rgba(239, 68, 68, 0.95)'), true, 'a critical member makes the digest accent critical')
+  const gamma = digest('src/gamma.js')
+  assert.ok(gamma, 'the second same-path pair renders its own digest')
+  assert.equal(gamma.props.style.borderLeft.includes('rgba(245, 158, 11, 0.95)'), true, 'a non-critical digest keeps the amber accent')
+  for (const title of ['Knew it', 'Thanks', 'Explain', 'Add to chat', 'Dismiss']) {
+    assert.equal(titled(alpha, title).length, 2, `each alpha sub-row keeps ${title}`)
+    assert.equal(titled(gamma, title).length, 2, `each gamma sub-row keeps ${title}`)
+  }
+  const beta = sectionWith('Finding on beta.')
+  assert.ok(beta)
+  assert.equal(textOf(beta).includes('notes on src/beta.js'), false, 'a different path is not grouped')
+  const upper = sectionWith('Upper-case path finding.')
+  assert.ok(upper)
+  assert.equal(textOf(upper).includes('notes on src/Alpha.js'), false, 'source path equality is case-sensitive')
+  assert.equal(textOf(alpha).includes('Upper-case path finding.'), false, 'a case-different path never joins the digest')
+  for (const text of ['Plain finding one.', 'Plain finding two.']) {
+    const plain = sectionWith(text)
+    assert.ok(plain)
+    assert.equal(textOf(plain).includes('notes on'), false, 'a note without a source path is never grouped')
+  }
+
+  titled(alpha, 'Explain')[0].props.onClick()
+  await flushAsync()
+  assert.deepEqual(explainPosts, [{ sessionId: 's-1', noteId: 'n-a1' }], 'Explain requests only the pressed sub-row')
+  const alphaExplained = digest('src/alpha.js')
+  assert.ok(alphaExplained)
+  assert.ok(textOf(alphaExplained).includes('Explanation for n-a1'), 'the pressed sub-row expands its explanation')
+  assert.equal(textOf(alphaExplained).includes('Explanation for n-a2'), false, 'a sibling sub-row stays collapsed')
+
+  titled(alphaExplained, 'Add to chat')[1].props.onClick()
+  await flushAsync()
+  assert.ok(composer.draft.includes('Second finding on alpha.'), 'Add to chat inserts the pressed sub-row text')
+  assert.deepEqual(dismissPosts, [{ sessionId: 's-1', noteId: 'n-a2', action: 'added_to_chat' }], 'Add to chat resolves only the pressed sub-row')
+  assert.equal(digest('src/alpha.js'), null, 'one remaining member is no longer a digest')
+  const alphaNormal = sectionWith('First finding on alpha.')
+  assert.ok(alphaNormal)
+  assert.equal(textOf(alphaNormal).includes('notes on src/alpha.js'), false, 'the remaining member renders as a normal card')
+  assert.equal(textOf(alphaNormal).includes('Second finding on alpha.'), false, 'the resolved member left the card')
+  assert.ok(digest('src/gamma.js'), 'resolving one member leaves the other digest untouched')
+
+  env.runIntervals()
+  await flushAsync()
+  assert.equal(digest('src/alpha.js'), null, 'the next poll keeps the single member a normal card')
+  assert.equal(findAll(view.output, 'section').length, 6, 'the fixed note set keeps its grouping')
+
+  titled(digest('src/gamma.js'), 'Thanks')[0].props.onClick()
+  await flushAsync()
+  assert.deepEqual(dismissPosts[dismissPosts.length - 1], { sessionId: 's-1', noteId: 'n-g1', action: 'thanks' })
+  assert.equal(digest('src/gamma.js'), null)
+  const gammaNormal = sectionWith('Gamma finding two.')
+  assert.ok(gammaNormal)
+  assert.equal(textOf(gammaNormal).includes('notes on src/gamma.js'), false, 'the surviving gamma member is a normal card')
+  assert.equal(textOf(gammaNormal).includes('Gamma finding one.'), false, 'the thanked member left the card')
+
+  active.push({ id: 'n-g3', note: 'Gamma finding three.', importance: 'high', createdAt: 9, source: { path: 'src/gamma.js' } })
+  env.runIntervals()
+  await flushAsync()
+  const gammaRegrouped = digest('src/gamma.js')
+  assert.ok(gammaRegrouped, 'a new same-path member regroups the remaining note on the next poll')
+  assert.ok(textOf(gammaRegrouped).includes('Gamma finding two.'))
+  assert.ok(textOf(gammaRegrouped).includes('Gamma finding three.'))
+
+  titled(gammaRegrouped, 'Knew it')[1].props.onClick()
+  await flushAsync()
+  assert.deepEqual(dismissPosts[dismissPosts.length - 1], { sessionId: 's-1', noteId: 'n-g3', action: 'knew_it' })
+  assert.equal(digest('src/gamma.js'), null)
+  assert.ok(sectionWith('Gamma finding two.'))
+  assert.equal(sectionWith('Gamma finding three.'), null)
+
+  active.push({ id: 'n-g4', note: 'Gamma finding four.', importance: 'high', createdAt: 10, source: { path: 'src/gamma.js' } })
+  env.runIntervals()
+  await flushAsync()
+  const gammaAgain = digest('src/gamma.js')
+  assert.ok(gammaAgain, 'grouping is recomputed each poll')
+  titled(gammaAgain, 'Dismiss')[0].props.onClick()
+  await flushAsync()
+  assert.deepEqual(dismissPosts[dismissPosts.length - 1], { sessionId: 's-1', noteId: 'n-g2', action: 'dismissed' })
+  assert.equal(digest('src/gamma.js'), null)
+  const gammaRemain = sectionWith('Gamma finding four.')
+  assert.ok(gammaRemain)
+  assert.equal(textOf(gammaRemain).includes('notes on src/gamma.js'), false, 'the last member is a normal card')
+  assert.equal(textOf(gammaRemain).includes('Gamma finding two.'), false, 'the dismissed member left the card')
+  view.unmount()
+})
+
+test('critical-only filters before digest grouping and restoring the filter regroups', async () => {
+  const notes = [
+    { id: 'n-a1', note: 'Alpha high finding.', importance: 'high', createdAt: 1, source: { path: 'src/alpha.js' } },
+    { id: 'n-a2', note: 'Alpha critical finding.', importance: 'critical', createdAt: 2, source: { path: 'src/alpha.js' } },
+    { id: 'n-b1', note: 'Beta high one.', importance: 'high', createdAt: 3, source: { path: 'src/beta.js' } },
+    { id: 'n-b2', note: 'Beta high two.', importance: 'high', createdAt: 4, source: { path: 'src/beta.js' } },
+  ]
+  let stored = {
+    mode: 'pinned',
+    provider: 'alpha',
+    model: 'a-model',
+    reviewerMode: 'strict',
+    additionalInstructions: '',
+    customReviewerPrompt: '',
+    minDeltaChars: 1200,
+    cooldownTurns: 5,
+    maxContextMessages: 12,
+    maxTokens: 768,
+    maxReviewerCallsPerHour: 8,
+    criticalOnly: false,
+  }
+  const backend = async (url, init = {}) => {
+    if (url.startsWith('api/dsh-you-should-know/notes')) {
+      // The client must filter before grouping even when the payload still carries every note.
+      return { status: 200, body: { ok: true, notes, noteCount: notes.length, historyCount: 0, criticalOnly: stored.criticalOnly } }
+    }
+    if (url === 'api/dsh-you-should-know/config' && init.method === 'POST') {
+      stored = { ...stored, ...JSON.parse(init.body) }
+      return { status: 200, body: { ok: true, config: stored, catalog: { providers: [{ id: 'alpha', models: ['a-model'] }] } } }
+    }
+    if (url === 'api/dsh-you-should-know/config') {
+      return { status: 200, body: { ok: true, writable: true, config: stored, catalog: { providers: [{ id: 'alpha', models: ['a-model'] }] } } }
+    }
+    return { status: 200, body: { ok: true } }
+  }
+  const env = await loadBundle({ backend, allowIntervals: true })
+  const view = env.runtime.mount(env.dockComponent().component, { sessionId: 's-1' })
+  await flushAsync()
+  const digest = (path, count = 2) => findAll(view.output, 'section').find((section) => textOf(section).includes(`You should know · ${count} notes on ${path}`)) || null
+  assert.ok(digest('src/alpha.js'), 'before filtering the alpha pair groups')
+  assert.ok(digest('src/beta.js'), 'before filtering the beta pair groups')
+
+  findByAria(view.output, 'Critical only').props.onClick()
+  await flushAsync()
+  assert.equal(findAll(view.output, 'section').length, 1, 'the filter leaves one visible card')
+  const remaining = findAll(view.output, 'section')[0]
+  assert.ok(textOf(remaining).includes('Alpha critical finding.'))
+  assert.equal(textOf(remaining).includes('notes on src/alpha.js'), false, 'the filtered single member is a normal card, never a digest')
+  assert.equal(textOf(remaining).includes('Alpha high finding.'), false, 'the non-critical same-path member is filtered before grouping')
+  assert.equal(textOf(remaining).includes('Beta high one.'), false, 'the other high pair is filtered before grouping')
+  assert.ok(textOf(view.output).includes('3 non-critical notes hidden'))
+  env.runIntervals()
+  await flushAsync()
+  assert.equal(findAll(view.output, 'section').length, 1, 'the next poll keeps the filter before grouping')
+  assert.equal(findByAria(view.output, 'Critical only').props['aria-pressed'], true)
+
+  findByAria(view.output, 'Critical only').props.onClick()
+  await flushAsync()
+  assert.ok(digest('src/alpha.js'), 'turning the filter off regroups the alpha pair')
+  assert.ok(digest('src/beta.js'), 'turning the filter off regroups the beta pair')
+  env.runIntervals()
+  await flushAsync()
+  assert.equal(findAll(view.output, 'section').length, 2, 'only the two digests remain after the filter is off')
+  assert.equal(textOf(view.output).includes('non-critical notes hidden'), false)
+  view.unmount()
 })

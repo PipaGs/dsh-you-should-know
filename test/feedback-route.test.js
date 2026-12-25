@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createEngine, createFetchHandlers, normalizeConfig } from '../lib/core.js'
 
 const REVIEW = '{"note":"The cache never clears.","importance":"high"}'
+const OTHER_REVIEW = '{"note":"The retry path double-charges.","importance":"high"}'
 const EXPLAIN = JSON.stringify({ explanation: 'Stale data is served because the cache is never invalidated.' })
 
 function harness(script) {
@@ -66,7 +67,7 @@ async function noted(h, id = 's1') {
 }
 
 test('the dismiss route accepts the two feedback resolutions and keeps them distinct in history', async () => {
-  const h = harness([REVIEW, REVIEW, REVIEW, REVIEW])
+  const h = harness([REVIEW, OTHER_REVIEW, REVIEW, REVIEW])
   const first = await noted(h, 's1')
   const knew = await post(h.handlers.dismiss, { sessionId: 's1', noteId: first.id, action: 'knew_it' })
   assert.equal(knew.status, 200)

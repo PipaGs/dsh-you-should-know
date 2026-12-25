@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 import { apply, name } from '../lib/index.js'
-import { createFetchHandlers } from '../lib/core.js'
+import { createFetchHandlers, createRequestHandlers } from '../lib/core.js'
 import { TAG_DISCOVERY_COMMAND } from '../lib/update.js'
 
 /** One realistic git ls-remote --tags --refs stdout body. */
@@ -396,9 +396,9 @@ test('the authenticated self-check route reports only the bounded running plugin
   const body = await response.json()
   assert.equal(body.ok, true)
   assert.equal(body.authTransport, 'host-authenticated-connection')
-  assert.equal(body.pluginVersion, '0.5.3')
-  assert.equal(body.runtimeVersion, '0.5.3')
-  assert.equal(body.installedVersion, '0.5.3')
+  assert.equal(body.pluginVersion, '0.7.0')
+  assert.equal(body.runtimeVersion, '0.7.0')
+  assert.equal(body.installedVersion, '0.7.0')
   assert.equal(body.runtimeStatus, 'idle')
   assert.equal(body.reviewerMode, 'balanced')
   assert.equal(body.healthy, true)
@@ -591,6 +591,134 @@ test('the Fetch resolve route records an exact action and history keeps the note
   assert.equal(invalid.status, 400)
   assert.deepEqual(await invalid.json(), { ok: false, error: 'invalid-action' })
   harness.disposeAll()
+})
+
+test('the dismiss route annotates an already-dismissed note with a reason', async () => {
+  const llm = makeLlm(['{"note":"The retry path double-charges.","importance":"high"}'])
+  const harness = makeCtx({ llm })
+  try {
+    apply(harness.ctx, { provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1 })
+    harness.runInjections()
+
+    const listener = listenerOf(harness, 'session/event')
+    const session = sessionWith('s1', 1, 'done')
+    listener(session, session.lastEvent)
+    await settle()
+
+    const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/notes')
+    const historyRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/history')
+    const dismissRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/dismiss')
+    const listed = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=s1', { method: 'GET' }))).json()
+    const noteId = listed.notes[0].id
+
+    const first = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: 's1', noteId, action: 'dismissed' }),
+    }))
+    assert.equal(first.status, 200)
+    assert.deepEqual(await first.json(), { ok: true, resolved: true, resolution: 'dismissed' })
+
+    const second = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: 's1', noteId, action: 'dismissed', reason: 'too_verbose' }),
+    }))
+    assert.equal(second.status, 200)
+    assert.deepEqual(await second.json(), { ok: true, resolved: false, resolution: 'dismissed' }, 'the payload stays backward compatible')
+
+    const history = await (await historyRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/history?sessionId=s1', { method: 'GET' }))).json()
+    assert.equal(history.history.length, 1)
+    assert.equal(history.history[0].resolution, 'dismissed')
+    assert.equal(history.history[0].dismissReason, 'too_verbose')
+  } finally {
+    // Release the process-global ownership token even when an assertion fails,
+    // so a RED run never leaks ownership into the later plugin tests.
+    harness.disposeAll()
+  }
+})
+
+function nodeBodyRequest(body) {
+  const listeners = new Map()
+  return {
+    method: 'POST',
+    on(name, listener) {
+      listeners.set(name, listener)
+      return this
+    },
+    async emitBody() {
+      if (listeners.has('data')) listeners.get('data')(body)
+      if (listeners.has('end')) listeners.get('end')()
+    },
+  }
+}
+
+function nodeFakeResponse() {
+  return {
+    status: 0,
+    body: '',
+    writeHead(status) {
+      this.status = status
+    },
+    end(body) {
+      if (typeof body === 'string') this.body = body
+    },
+  }
+}
+
+test('the Node-style dismiss handler forwards an optional reason after the resolution', async () => {
+  const seen = []
+  const engine = {
+    notes: () => [],
+    historyCount: () => 0,
+    dismiss: () => true,
+    resolve(sessionId, noteId, resolution) {
+      seen.push(['resolve', sessionId, noteId, resolution])
+      return true
+    },
+    annotateDismissReason(sessionId, noteId, reason) {
+      seen.push(['reason', sessionId, noteId, reason])
+      return true
+    },
+  }
+  const handlers = createRequestHandlers(engine)
+
+  const request = nodeBodyRequest(JSON.stringify({ sessionId: 's1', noteId: 's1:2', action: 'dismissed', reason: 'too_verbose' }))
+  const response = nodeFakeResponse()
+  const pending = handlers.dismiss(request, response)
+  await request.emitBody()
+  await pending
+  assert.equal(response.status, 200)
+  assert.deepEqual(JSON.parse(response.body), { ok: true, resolved: true, resolution: 'dismissed' })
+  assert.deepEqual(seen, [
+    ['resolve', 's1', 's1:2', 'dismissed'],
+    ['reason', 's1', 's1:2', 'too_verbose'],
+  ])
+
+  // An absent reason never reaches the annotation seam and never fails the dismiss.
+  const plain = nodeBodyRequest(JSON.stringify({ sessionId: 's1', noteId: 's1:3', action: 'dismissed' }))
+  const plainResponse = nodeFakeResponse()
+  const plainPending = handlers.dismiss(plain, plainResponse)
+  await plain.emitBody()
+  await plainPending
+  assert.equal(plainResponse.status, 200)
+  assert.deepEqual(seen.at(-1), ['resolve', 's1', 's1:3', 'dismissed'])
+})
+
+test('the Node-style notes handler carries a pending rule proposal', async () => {
+  const proposal = { reasonId: 'not_relevant', sentence: 'Skip findings that are not relevant to the current change.' }
+  const engine = {
+    notes: () => [],
+    historyCount: () => 0,
+    ruleProposal: () => proposal,
+    status: () => ({ session: { noteCount: 0 } }),
+    config: () => ({ criticalOnly: false }),
+  }
+  const handlers = createRequestHandlers(engine)
+  const response = nodeFakeResponse()
+  await handlers.notes({ method: 'GET', url: '/dsh-you-should-know/notes?sessionId=s1' }, response)
+  assert.equal(response.status, 200)
+  assert.deepEqual(JSON.parse(response.body).ruleProposal, proposal)
 })
 
 test('the status route reports activity without exposing conversation or note text', async () => {
@@ -794,6 +922,55 @@ test('the session route bounds and rejects invalid POSTs without throwing', asyn
   harness.disposeAll()
 })
 
+test('the session route POST decline-rule-proposal suppresses a pending proposal and bounds unknown reasons', async () => {
+  const llm = makeLlm(['{"note":"a","importance":"high"}', '{"note":"b","importance":"high"}', '{"note":"c","importance":"high"}'])
+  const harness = makeCtx({ llm })
+  try {
+    apply(harness.ctx, { provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1 })
+    harness.runInjections()
+    const listener = listenerOf(harness, 'session/event')
+    const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/notes')
+    const dismissRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/dismiss')
+    const sessionRoute = sessionRouteOf(harness)
+    const notesUrl = 'http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=s1'
+    const sentence = 'Skip findings that are not relevant to the current change.'
+    for (const name of ['s1', 's2', 's3']) {
+      const session = sessionWith(name, 1, 'done')
+      listener(session, session.lastEvent)
+      await settle()
+      const listed = await (await notesRoute.fetch(new Request(`http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=${name}`, { method: 'GET' }))).json()
+      const noteId = listed.notes[0].id
+      const dismissed = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: name, noteId, action: 'dismissed', reason: 'not_relevant' }),
+      }))
+      assert.equal(dismissed.status, 200)
+    }
+
+    // The notes envelope carries the proposal while it is pending.
+    const pending = await (await notesRoute.fetch(new Request(notesUrl, { method: 'GET' }))).json()
+    assert.deepEqual(pending.ruleProposal, { reasonId: 'not_relevant', sentence })
+
+    const unknown = await sessionRoute.fetch(postSession('decline-rule-proposal', { sessionId: 's1', reasonId: 'already_known' }))
+    assert.equal(unknown.status, 400)
+    assert.deepEqual(await unknown.json(), { ok: false, error: 'invalid-reason' })
+    const missing = await sessionRoute.fetch(postSession('decline-rule-proposal', { sessionId: 's1' }))
+    assert.equal(missing.status, 400)
+    assert.deepEqual(await missing.json(), { ok: false, error: 'invalid-reason' })
+    const stillPending = await (await notesRoute.fetch(new Request(notesUrl, { method: 'GET' }))).json()
+    assert.deepEqual(stillPending.ruleProposal, { reasonId: 'not_relevant', sentence }, 'a bounded 400 declines nothing')
+
+    const declined = await sessionRoute.fetch(postSession('decline-rule-proposal', { sessionId: 's1', reasonId: 'not_relevant' }))
+    assert.equal(declined.status, 200)
+    assert.deepEqual(await declined.json(), { ok: true, action: 'decline-rule-proposal', declined: true })
+    const after = await (await notesRoute.fetch(new Request(notesUrl, { method: 'GET' }))).json()
+    assert.equal(after.ruleProposal ?? null, null, 'the decline suppresses the proposal')
+  } finally {
+    harness.disposeAll()
+  }
+})
+
 test('session/disposed forgets the session notes and its override', async () => {
   const llm = makeLlm(['{"note":"dispose me","importance":"high"}'])
   const harness = makeCtx({ llm })
@@ -937,6 +1114,7 @@ test('the config route is writable and persists the row through the settings ser
       lastSeenLatestVersion: '',
       dismissedUpdateVersion: '',
       recentCheckDiagnostics: false,
+      topicMemory: '{"version":1,"topics":[],"seen":[]}',
       provider: 'deepseek-official',
       model: 'deepseek-flash',
     },
@@ -1083,4 +1261,242 @@ test('a volatile config edit reaches the update state without a remount', async 
   assert.equal(body.update.lastAutoCheckDate, dateKey, 'the persisted date survives the volatile edit')
   assert.equal(body.update.latestTag, 'v0.4.0')
   harness.disposeAll()
+})
+
+test('the full-config rule Add round-trips through the config route without resetting volatile fields', async () => {
+  const updates = []
+  const llm = installedDeepSeekLlm([
+    '{"note":"a","importance":"critical"}',
+    '{"note":"b","importance":"critical"}',
+    '{"note":"c","importance":"critical"}',
+  ])
+  const settings = {
+    update(key, patch) {
+      updates.push({ key, patch })
+      return Promise.resolve()
+    },
+    replace(key, section) {
+      updates.push({ key, section, replaced: true })
+      return Promise.resolve()
+    },
+  }
+  const harness = makeCtx({ llm, settings })
+  try {
+    apply(harness.ctx, {
+      minDeltaChars: 0,
+      cooldownTurns: 1,
+      reviewerMode: 'strict',
+      additionalInstructions: 'Existing instruction.',
+      customReviewerPrompt: 'Custom prompt.',
+      maxContextMessages: 12,
+      maxTokens: 768,
+      maxReviewerCallsPerHour: 9,
+      criticalOnly: true,
+      recentCheckDiagnostics: true,
+    })
+    harness.runInjections()
+    const listener = listenerOf(harness, 'session/event')
+    const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/notes')
+    const dismissRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/dismiss')
+    const configRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/config')
+    assert.ok(listener && notesRoute && dismissRoute && configRoute)
+    const notesUrl = (name) => `http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=${name}`
+    const configUrl = 'http://127.0.0.1/api/dsh-you-should-know/config'
+    const readConfig = async () => {
+      const response = await configRoute.fetch(new Request(configUrl, { method: 'GET' }))
+      assert.equal(response.status, 200)
+      return (await response.json()).config
+    }
+    for (const name of ['s1', 's2', 's3']) {
+      const session = sessionWith(name, 1, 'done')
+      listener(session, session.lastEvent)
+      await settle()
+      const listed = await (await notesRoute.fetch(new Request(notesUrl(name), { method: 'GET' }))).json()
+      assert.equal(listed.notes.length, 1, 'the critical finding stays visible under criticalOnly')
+      const dismissed = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: name, noteId: listed.notes[0].id, action: 'dismissed', reason: 'not_relevant' }),
+      }))
+      assert.equal(dismissed.status, 200)
+    }
+    assert.equal(updates.length, 3, 'each delivered note records one durable update')
+    for (const update of updates) {
+      assert.equal(update.key, 'you-should-know')
+      assert.deepEqual(Object.keys(update.patch), ['topicMemory'])
+    }
+    const durableBlob = updates[updates.length - 1].patch.topicMemory
+    updates.length = 0
+    const sentence = 'Skip findings that are not relevant to the current change.'
+    const pending = await (await notesRoute.fetch(new Request(notesUrl('s1'), { method: 'GET' }))).json()
+    assert.deepEqual(pending.ruleProposal, { reasonId: 'not_relevant', sentence })
+
+    const baseline = await readConfig()
+    assert.equal(baseline.mode, 'automatic')
+    assert.equal(baseline.criticalOnly, true)
+    assert.equal(baseline.recentCheckDiagnostics, true)
+    assert.equal(baseline.additionalInstructions, 'Existing instruction.')
+    const instructions = baseline.additionalInstructions + ' ' + sentence
+    const payload = {
+      mode: baseline.mode,
+      reviewerMode: baseline.reviewerMode,
+      additionalInstructions: instructions,
+      customReviewerPrompt: baseline.customReviewerPrompt,
+      minDeltaChars: baseline.minDeltaChars,
+      cooldownTurns: baseline.cooldownTurns,
+      maxContextMessages: baseline.maxContextMessages,
+      maxTokens: baseline.maxTokens,
+      maxReviewerCallsPerHour: baseline.maxReviewerCallsPerHour,
+      criticalOnly: baseline.criticalOnly,
+    }
+    const saved = await configRoute.fetch(new Request(configUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    }))
+    assert.equal(saved.status, 200)
+    const savedBody = await saved.json()
+    assert.equal(savedBody.ok, true)
+    const expectedConfig = { ...baseline, additionalInstructions: instructions }
+    assert.deepEqual(savedBody.config, expectedConfig)
+    const { mode: _mode, ...fields } = payload
+    assert.deepEqual(updates, [{
+      key: 'you-should-know',
+      replaced: true,
+      section: {
+        autoCheckUpdates: true,
+        updateBehavior: 'ask-before-update',
+        lastAutoCheckDate: '',
+        lastSeenLatestVersion: '',
+        dismissedUpdateVersion: '',
+        recentCheckDiagnostics: true,
+        topicMemory: durableBlob,
+        ...fields,
+      },
+    }], 'the automatic config write preserves every volatile field and sends criticalOnly')
+    assert.deepEqual(await readConfig(), expectedConfig, 'a fresh GET returns every saved field unchanged')
+    const afterAdd = await (await notesRoute.fetch(new Request(notesUrl('s1'), { method: 'GET' }))).json()
+    assert.equal(afterAdd.ruleProposal ?? null, null, 'the engine stops proposing the saved sentence')
+  } finally {
+    harness.disposeAll()
+  }
+})
+
+test('an automatic settings.replace preserves topicMemory through preserveFields', async () => {
+  const updates = []
+  const seeded = JSON.stringify({
+    version: 1,
+    topics: [{ tokens: ['cache', 'invalidation', 'race'], addedAt: 1700000000000, lastMatchAt: 1700000000000, matches: 0 }],
+    seen: [],
+  })
+  const settings = {
+    update(key, patch) {
+      updates.push({ key, patch })
+      return Promise.resolve()
+    },
+    replace(key, section) {
+      updates.push({ key, section, replaced: true })
+      return Promise.resolve()
+    },
+  }
+  const harness = makeCtx({ llm: makeLlm([]), settings })
+  try {
+    apply(harness.ctx, { minDeltaChars: 0, cooldownTurns: 1, topicMemory: seeded })
+    harness.runInjections()
+    const route = harness.fetchRoutes.find((candidate) => candidate.path === '/api/dsh-you-should-know/config')
+    assert.ok(route, 'the config route is registered')
+    const saved = await route.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/config', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'automatic' }),
+    }))
+    assert.equal(saved.status, 200)
+    assert.equal(updates.length, 1)
+    assert.equal(updates[0].replaced, true)
+    assert.equal(updates[0].key, 'you-should-know')
+    assert.equal(updates[0].section.topicMemory, seeded, 'the automatic replace carries the current durable blob')
+  } finally {
+    harness.disposeAll()
+  }
+})
+
+test('knew_it and delivery write topicMemory through settings.update merge and fail quiet when read-only', async () => {
+  const writes = []
+  const settings = {
+    update(key, patch) {
+      writes.push({ key, patch })
+      return Promise.resolve()
+    },
+    replace() {
+      return Promise.resolve()
+    },
+  }
+  const harness = makeCtx({ llm: makeLlm(['{"note":"The cache invalidation race corrupts reads.","importance":"high"}']), settings })
+  try {
+    apply(harness.ctx, { provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1 })
+    harness.runInjections()
+    const listener = listenerOf(harness, 'session/event')
+    const session = sessionWith('s1', 1, 'done')
+    listener(session, session.lastEvent)
+    await settle()
+
+    assert.equal(writes.length, 1, 'delivery records one durable write')
+    assert.equal(writes[0].key, 'you-should-know')
+    assert.deepEqual(Object.keys(writes[0].patch), ['topicMemory'], 'delivery merges only the durable blob')
+    const delivered = JSON.parse(writes[0].patch.topicMemory)
+    assert.equal(delivered.version, 1)
+    assert.equal(delivered.seen.length, 1)
+    assert.deepEqual(delivered.topics, [])
+
+    const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/notes')
+    const dismissRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/dismiss')
+    const listed = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=s1', { method: 'GET' }))).json()
+    assert.equal(listed.notes.length, 1)
+    const resolved = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: 's1', noteId: listed.notes[0].id, action: 'knew_it' }),
+    }))
+    assert.deepEqual(await resolved.json(), { ok: true, resolved: true, resolution: 'knew_it' })
+
+    assert.equal(writes.length, 2, 'knew_it records one durable write')
+    assert.equal(writes[1].key, 'you-should-know')
+    assert.deepEqual(Object.keys(writes[1].patch), ['topicMemory'])
+    const acknowledged = JSON.parse(writes[1].patch.topicMemory)
+    assert.equal(acknowledged.version, 1)
+    assert.equal(acknowledged.topics.length, 1)
+    assert.ok(acknowledged.topics[0].tokens.includes('cache'))
+    assert.equal(writes[1].patch.topicMemory.includes('cache invalidation race corrupts reads'), false, 'the durable blob stores reconstructable topic words but not the full note text or excerpt')
+  } finally {
+    harness.disposeAll()
+  }
+
+  // A settings service that rejects the durable write must not disturb the reviewer.
+  const rejecting = makeCtx({
+    llm: makeLlm(['{"note":"A read-only finding still reaches the card.","importance":"high"}']),
+    settings: {
+      update() { return Promise.reject(new Error('read-only')) },
+      replace() { return Promise.resolve() },
+    },
+  })
+  try {
+    apply(rejecting.ctx, { provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1 })
+    rejecting.runInjections()
+    const listener = listenerOf(rejecting, 'session/event')
+    const session = sessionWith('r1', 1, 'done')
+    listener(session, session.lastEvent)
+    await settle()
+    const notesRoute = rejecting.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/notes')
+    const dismissRoute = rejecting.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/dismiss')
+    const listed = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=r1', { method: 'GET' }))).json()
+    assert.equal(listed.notes.length, 1, 'a rejected settings write leaves delivery working')
+    const resolved = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: 'r1', noteId: listed.notes[0].id, action: 'knew_it' }),
+    }))
+    assert.deepEqual(await resolved.json(), { ok: true, resolved: true, resolution: 'knew_it' })
+  } finally {
+    rejecting.disposeAll()
+  }
 })

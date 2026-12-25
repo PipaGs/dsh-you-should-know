@@ -23,6 +23,9 @@ export const MAX_QUIET_STREAK = 64
 /** Internal ceiling on retained call timestamps. */
 export const MAX_RECORDED_CALLS = 256
 
+/** A dismissal this soon after delivery counts as quick and grows the quiet streak. */
+export const QUICK_DISMISS_WINDOW_MS = 30000
+
 /** Terminal reviewer outcomes that count as nothing useful emitted. */
 export const QUIET_OUTCOMES = Object.freeze(['silent', 'duplicate', 'suppressed'] as const)
 

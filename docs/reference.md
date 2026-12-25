@@ -95,13 +95,18 @@ The completed turn is the episode boundary. The plugin reads only the allowliste
 
 - `knew_it` adds the note's normalized fingerprint to a bounded, per-session known set (32 entries, oldest evicted). A later finding whose fingerprint is the same, or a near-duplicate that keeps its distinctive terms (bounded token containment: at least three shared distinct tokens and at least 80% of the smaller distinct-token set), is suppressed for that session before the ordinary delivery dedupe, so it is never stored and never rendered. A paraphrase with different terms is not matched, so an unrelated finding stays eligible. It does not reset the quiet streak.
 - `thanks` and a successful **Add to chat** mark a useful discovery and reset the quiet streak to zero so the reviewer returns to normal cadence.
+- `auto_closed` is host-set only and is never accepted from the client. Before the review gates run, a completed turn whose evidence paths (the documented presentation-meta `path` and `diffs[].path`) equal an unresolved note's exact `source.path` closes that note as **Closed (source touched)**. A note delivered in the same turn is never closed by that turn, and a note without a source never auto-closes. Auto-close leaves adaptive cadence untouched and keeps the note in the 12-note budget as a resolved entry.
+
+**Dismissal reasons and rule proposals.** Optional dismissal reasons are the closed set `not_relevant`, `too_verbose`, `too_minor`, `incorrect`, and `other`. The client samples about one in five dismissals for reason chips after the dismissal; a chip never blocks or delays it. `dismissReason` is an additive, bounded annotation on an already dismissed note: the host records the first valid reason at most once, ignores an unknown or repeated reason without failing the request, and leaves the resolution and adaptive cadence unchanged. Reason counts are engine-wide and in-memory only.
+
+When one repeatable reason (`other` never proposes) reaches three recorded dismissals in the current process, the notes responses add `ruleProposal: { reasonId, sentence }` with the fixed sentence for that reason. The human may use **Add to instructions** to write the full config with that sentence appended to `additionalInstructions` (blocked above the 2000-character limit) or **Not now** to decline it through the session route; declines are in-process only and reset on restart. The engine never writes instructions on its own.
 
 **Adaptive budget and backoff.** Each session owns two bounded, in-memory adaptive counters, disposed with the session:
 
-- a sliding one-hour budget of at most `maxReviewerCallsPerHour` reviewer calls (default `12`, range 1-60). The budget is checked before any provider work, so a skipped review makes no model call, and the status snapshot reports the used and remaining counts;
-- a quiet streak that grows by one for every consecutive null or suppressed verdict (`silent`, `duplicate`, `suppressed`). The effective cooldown is `cooldownTurns` multiplied by `min(quietStreak + 1, 4)`, so a run of unhelpful reviews spaces the reviewer out deterministically while the cap bounds it. A useful emitted finding, **Thanks**, or a successful **Add to chat** resets the streak; **Knew it** does not.
+- a sliding one-hour budget of at most `maxReviewerCallsPerHour` reviewer calls (default `8`, range 1-60). The budget is checked before any provider work, so a skipped review makes no model call, and the status snapshot reports the used and remaining counts;
+- a quiet streak that grows by one for every consecutive null or suppressed verdict (`silent`, `duplicate`, `suppressed`). The effective cooldown is `cooldownTurns` multiplied by `min(quietStreak + 1, 4)`, so a run of unhelpful reviews spaces the reviewer out deterministically while the cap bounds it. A useful emitted finding, **Thanks**, or a successful **Add to chat** resets the streak; **Knew it** does not. A first manual dismissal within 30 seconds of the note's creation also increments the streak; a later dismissal leaves it unchanged, and a reason annotation never affects it.
 
-**Explain.** The `POST /api/dsh-you-should-know/explain` route performs one separate bounded call on the session's effective reviewer route, using the same session/global route resolution and the same effective language. It receives the stored finding, the already-approved visible excerpt, and the note's bounded evidence capsule, and returns one JSON object `{"explanation": "..."}` capped at 1200 characters. A success is cached on the note (and therefore in History); a repeated request returns the cache; a concurrent request shares the in-flight call; and any provider, timeout, or parser failure is fail-quiet and retryable, leaving the finding active. Explain never resolves the note, never appends to the session, and never injects, steers, follows up, or sends anything to the primary agent. Explain attempts are charged against a separate sliding one-hour counter with the same `maxReviewerCallsPerHour` cap, so a never-succeeding explanation cannot be retried without bound; a rate-limited attempt makes no provider call and is reported fail-quiet.
+**Explain.** The `POST /api/dsh-you-should-know/explain` route performs one separate bounded call on the session's effective reviewer route, using the same session/global route resolution and the same effective language. It receives the stored finding, the already-approved visible excerpt, the note's bounded evidence capsule, and its delivery-time provenance snapshot (`mode`, `kind`, `instructionsApplied` true when trimmed additional instructions were nonblank, and `customPromptApplied` true only when the effective mode was `custom` and the trimmed `customReviewerPrompt` was nonblank), and returns one JSON object `{"explanation": "..."}` capped at 1200 characters. A success is cached on the note (and therefore in History); a repeated request returns the cache; a concurrent request shares the in-flight call; and any provider, timeout, or parser failure is fail-quiet and retryable, leaving the finding active. Explain never resolves the note, never appends to the session, and never injects, steers, follows up, or sends anything to the primary agent. Explain attempts are charged against a separate sliding one-hour counter with the same `maxReviewerCallsPerHour` cap, so a never-succeeding explanation cannot be retried without bound; a rate-limited attempt makes no provider call and is reported fail-quiet.
 
 **Output language.** The effective human-facing language follows this priority:
 
@@ -217,14 +222,14 @@ The self-check route answers only from in-process state and returns bounded JSON
   "authTransport": "host-authenticated-connection",
   "healthy": true,
   "configured": true,
-  "pluginVersion": "0.5.3",
-  "runtimeVersion": "0.5.3",
-  "installedVersion": "0.5.3",
+  "pluginVersion": "0.7.0",
+  "runtimeVersion": "0.7.0",
+  "installedVersion": "0.7.0",
   "runtimeStatus": "idle",
   "reviewerMode": "balanced",
   "routes": [{ "name": "self-check", "methods": ["GET", "HEAD"], "registered": true }],
   "capabilities": { "feedback": true, "explain": true, "evidence": true, "episodeTrigger": true, "adaptiveBudget": true, "updateChecker": true, "recentCheckDiagnostics": false },
-  "update": { "currentVersion": "0.5.3", "latestVersion": "", "latestTag": "", "installSpec": "", "source": "git-tags", "updateAvailable": false, "dismissed": false, "autoCheckUpdates": true, "updateBehavior": "ask-before-update", "automaticSupported": false, "lastAutoCheckDate": "", "lastCheckedAt": null, "lastResult": null }
+  "update": { "currentVersion": "0.7.0", "latestVersion": "", "latestTag": "", "installSpec": "", "source": "git-tags", "updateAvailable": false, "dismissed": false, "autoCheckUpdates": true, "updateBehavior": "ask-before-update", "automaticSupported": false, "lastAutoCheckDate": "", "lastCheckedAt": null, "lastResult": null }
 }
 ```
 
@@ -295,6 +300,9 @@ Only a successful automatic check records the local date. The preference and the
 | `lastAutoCheckDate` | empty | `YYYY-MM-DD` local date | The last successful automatic check; never stamped by a failure or a manual check. |
 | `lastSeenLatestVersion` | empty | stable `vX.Y.Z` tag | The last release the check read; non-stable values are discarded. |
 | `dismissedUpdateVersion` | empty | stable `vX.Y.Z` tag | The version whose notice the human dismissed. |
+| `topicMemory` | empty | JSON string, at most 8192 characters | Durable settings-row field, not a reviewer config key: format version 1 with up to 64 `knew_it` topic records and up to 128 exact-repeat seen hashes. Each topic record stores up to 64 normalized lowercase word tokens from a note the user acknowledged with `knew_it` (the non-ASCII fallback may retain punctuation); these words are reconstructable from the blob and can reveal the acknowledged note body, and no full note text or excerpt is stored. Each seen hash is an 8-character deterministic FNV-1a hash of an exact dedupe key. It survives restarts and is preserved across automatic settings saves; a corrupt, unknown-version, or oversized value resets to empty, and clearing or replacing the row without it forgets it. |
+
+`topicMemory` is the only durable feedback state. It lives in the plugin's `you-should-know` settings row, is independent of session disposal, and stores no full note text or excerpt, source path, capsule, or conversation text. Notes themselves remain in-memory only.
 
 ## Install attribution and route discovery
 
@@ -313,10 +321,31 @@ The bundled row pins no route, so any example config is only a template. A patch
 
 Only the model's *availability in the profile* is required: if the route is missing or the credential is not configured, the reviewer call fails quietly and no note is shown. Declaring a model here does not make it available; it only selects it.
 
+## Reviewer config fields
+
+All fields below are volatile: a patch edit or a settings save applies to the running fiber immediately. Invalid values fall back to their conservative defaults with one host warning.
+
+| Key | Default | Validation | Meaning |
+|---|---|---|---|
+| `provider` | automatic | string, trimmed | Reviewer provider route; empty means inert. |
+| `model` | automatic | string, trimmed | Reviewer model id; empty means inert. |
+| `minDeltaChars` | `1200` | integer, 0-200000 | Minimum visible characters since the last review. |
+| `cooldownTurns` | `5` | integer, 1-100 | Minimum completed root turns between reviews. |
+| `maxContextMessages` | `12` | integer, 1-100 | Maximum recent text messages sent to the reviewer. |
+| `maxTokens` | `768` | integer, 128-16384 | Output cap for the reviewer call. |
+| `maxReviewerCallsPerHour` | `8` | integer, 1-60 | Sliding hourly cap per session; a skipped review makes no model call. |
+| `reviewerMode` | `balanced` | `relaxed`, `balanced`, `strict`, `paranoid`, `custom` | Strictness mode and notification threshold. |
+| `additionalInstructions` | empty | string, at most 2000 characters | Extra reviewer instructions for every mode, appended after the strictness profile. |
+| `customReviewerPrompt` | empty | string, at most 4000 characters | Custom-mode profile; blank falls back to Balanced. |
+| `recentCheckDiagnostics` | `false` | boolean | Opt-in bounded in-memory recent-check history on the status route. |
+| `criticalOnly` | `false` | boolean | Show only critical findings in the active note-card stack; history, unresolved counts, and review cadence are unchanged. |
+
+The delivery-time provenance snapshot on each note has no config key: it records `mode` (the effective review mode), `kind` (the finding kind), `instructionsApplied` (true when trimmed `additionalInstructions` were nonblank), and `customPromptApplied` (true only when the effective mode was `custom` and the trimmed `customReviewerPrompt` was nonblank, not merely when a custom prompt is saved). Later config edits never rewrite the snapshot. `topicMemory` is a raw settings-row field only, documented with the row fields above.
+
 ## Limitations
 
-- Notes are in-memory only; a host restart forgets them.
-- Dismissal is durable for the page and the host process, not across restarts.
+- Notes themselves are in-memory only; a host restart forgets them. The bounded `knew_it` topic tokens and 8-character deterministic FNV-1a exact-repeat seen hashes live in the settings row's `topicMemory` field and survive restarts. The stored topic words are reconstructable and can reveal the acknowledged note body; no full note text or excerpt is stored.
+- Dismissal is durable for the page and the host process, not across restarts; dismissal reason counts, rule-proposal declines, and cached explanations are also in-memory only.
 - Polling is not a push channel: a note can take up to one poll interval to appear.
 - There is no CLI or headless delivery: the note card, the Plugins settings card, and the session header action are the only surfaces, and all three need the GUI's web server.
 - A route saved through the settings card or the session action is validated against live model metadata before it is persisted; a route written directly into a profile patch is not, and an unknown route simply fails quietly on the first review. The automatic route always consults the live registry and model catalog before it calls anything.
@@ -330,7 +359,7 @@ Only the model's *availability in the profile* is required: if the route is miss
 - The reviewer is a language model. Treat its note as a prompt to check something, not as a verified fact.
 - Current DSH has no native plugin auto-update and no public update API a plugin may call, so the plugin only checks and notifies; installing a found release, and the Desktop restart it needs, stay manual.
 - The explicit host language seam is the `locale` settings namespace's `preference` field, read through the public `settings.describe()` form projection; DSH exposes no host-side locale service, and with no stored preference the host has no language signal at all. The message branch of the priority is model-side language inference, so it is not deterministic the way the host-tag branch is.
-- Structured shell exit codes and touched file paths are only partly available from public event metadata: `tool/result` carries paths only for tools that define a presentation meta, and a shell exit code appears only inside rendered output text, which the capsule deliberately excludes. Both are reported as unavailable rather than read from raw arguments or output.
+- Structured shell exit codes and touched file paths are only partly available from public event metadata: `tool/result` carries paths only for tools that define a presentation meta, and a shell exit code appears only inside rendered output text, which the capsule deliberately excludes. Both are reported as unavailable rather than read from raw arguments or output. Because those paths exist only for tools that define a presentation meta, source-touch `auto_closed` is best-effort and never triggers from raw arguments or rendered output.
 - UI strings and all shipped or public text are English-only by design; a source-level test rejects CJK, Cyrillic, Greek, and Hangul ranges in addition to unrelated project references.
 
 ## Test coverage

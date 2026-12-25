@@ -49,6 +49,7 @@ test('shipped sources contain no path that could deliver advice to the primary a
 test('the plugin uses only the sanctioned seams', async () => {
   const index = await read('lib/index.js')
   const core = await read('lib/core.js')
+  const feedback = await read('lib/feedback.js')
   const client = await read('lib/client.js')
   const selfCheck = await read('lib/self-check.js')
 
@@ -68,6 +69,8 @@ test('the plugin uses only the sanctioned seams', async () => {
   assert.ok(client.includes('conversation.input.dock'), 'the card lives in the composer-adjacent slot')
   assert.ok(client.includes("ctx.slots.inject("), 'the card registers through the slot system')
   assert.ok(!client.includes('localStorage'), 'resolution state stays in the page, not shared storage')
+  assert.ok(index.includes('topicMemory'), 'durable memory persists through the settings row')
+  assert.equal(/writeFile|child_process|process\.env/.test(core + index + feedback), false)
 })
 
 test('the auth boundary stays host-owned: no no-auth route registration exists', async () => {
@@ -186,7 +189,7 @@ test('the bundled row leaves the reviewer route to adaptive discovery', async ()
 test('the manifest declares the bundle, the client half, and no build step', async () => {
   const manifest = JSON.parse(await read('package.json'))
   assert.equal(manifest.name, 'dsh-you-should-know')
-  assert.equal(manifest.version, '0.5.3')
+  assert.equal(manifest.version, '0.7.0')
   assert.equal(manifest.license, 'MIT')
   assert.equal(manifest.dsh.manifestVersion, 1)
   assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml')
