@@ -8,7 +8,7 @@ The intent mirrors Claude Code's *You Should Know* with one deliberately harder 
 
 ## Status
 
-Version `0.5.3`, MIT. Both halves are authored in TypeScript under `src/` and compiled with TypeScript `7.0.2`, which is pinned and was verified against the npm `latest` dist-tag at the same version. The emitted `lib/*.js` is committed, so a `github:` install needs no build and declares no `prepare` or `install` hook. The scope is intentionally small: a composer-adjacent note card with a bounded in-memory history, a Plugins settings card (strictness mode, additional instructions, custom prompt, update controls), a session-header mode and model override, one reviewer call per qualifying turn, and a per-session runtime that retries one transient failure, bounds the queue, and pauses on quota without losing the turn.
+Version `0.7.0`, MIT. Both halves are authored in TypeScript under `src/` and compiled with TypeScript `7.0.2`, which is pinned and was verified against the npm `latest` dist-tag at the same version. The emitted `lib/*.js` is committed, so a `github:` install needs no build and declares no `prepare` or `install` hook. The scope is intentionally small: a composer-adjacent note card with a bounded in-memory history, a Plugins settings card (strictness mode, additional instructions, custom prompt, update controls), a session-header mode and model override, one reviewer call per qualifying turn, and a per-session runtime that retries one transient failure, bounds the queue, and pauses on quota without losing the turn.
 
 ## What it does
 
@@ -73,7 +73,7 @@ Notes live in plugin-owned, in-memory, per-session state. The only consumer is t
 The host and browser halves are the committed `lib/*.js` emitted from the TypeScript sources in `src/`, so installation needs no source build and runs no `prepare` or `install` hook. Install an immutable release ref:
 
 ```sh
-dsh plugin --profile <profile> add github:PipaGs/dsh-you-should-know#v0.5.3
+dsh plugin --profile <profile> add github:PipaGs/dsh-you-should-know#v0.7.0
 ```
 
 A bare `github:PipaGs/dsh-you-should-know` address is saved as the same value on every run, so a second install cannot be told from the dependency change; a ref-pinned address is saved verbatim, so each install and upgrade is attributed to `dsh-you-should-know`. Enter the same pinned address in the Desktop **Add plugin** dialog. To move to a later release, install its tag; to reinstall the exact version already present, remove the plugin first.
@@ -93,11 +93,12 @@ Setting **both** keys is an exact override for any registered route — no allow
     provider: deepseek-official
     model: deepseek-flash
     minDeltaChars: 1200
-    cooldownTurns: 3
+    cooldownTurns: 5
     maxContextMessages: 12
     maxTokens: 768
-    maxReviewerCallsPerHour: 12
+    maxReviewerCallsPerHour: 8
     recentCheckDiagnostics: false
+    criticalOnly: false
 ```
 
 A patch replaces the **whole** config of the row it matches, so restate every key you want to keep. Put one `- id: you-should-know` entry in `$DSH_HOME/profiles/<profile>/cordis.patch.yml` (or a `--patch` overlay); do not add a second `insert` for the same id. Only availability in the profile matters: a missing route or unconfigured credential fails quietly, and declaring a model does not make it available.
@@ -107,14 +108,15 @@ A patch replaces the **whole** config of the row it matches, so restate every ke
 | `provider` | automatic | string, trimmed | Reviewer provider route. Empty means inert. |
 | `model` | automatic | string, trimmed | Reviewer model id. Empty means inert. |
 | `minDeltaChars` | `1200` | integer, 0-200000 | Minimum visible characters since the last review. |
-| `cooldownTurns` | `3` | integer, 1-100 | Minimum completed root turns between reviews. |
+| `cooldownTurns` | `5` | integer, 1-100 | Minimum completed root turns between reviews. |
 | `maxContextMessages` | `12` | integer, 1-100 | Maximum recent text messages sent to the reviewer. |
 | `maxTokens` | `768` | integer, 128-16384 | Output cap for the reviewer call. |
-| `maxReviewerCallsPerHour` | `12` | integer, 1-60 | Sliding hourly cap per session. A skipped review makes no model call. |
+| `maxReviewerCallsPerHour` | `8` | integer, 1-60 | Sliding hourly cap per session. A skipped review makes no model call. |
 | `reviewerMode` | `balanced` | `relaxed`, `balanced`, `strict`, `paranoid`, `custom` | Strictness mode; also sets the notification threshold. |
 | `additionalInstructions` | empty | string, at most 2000 characters | Extra reviewer instructions for every mode, appended after the strictness profile. |
 | `customReviewerPrompt` | empty | string, at most 4000 characters | Custom-mode profile; blank falls back to Balanced. |
 | `recentCheckDiagnostics` | `false` | boolean | Opt-in bounded in-memory recent-check history on the status route. |
+| `criticalOnly` | `false` | boolean | Show only critical findings in the active note-card stack. History, note counts, and review cadence are unchanged. |
 
 Invalid values never fail the load: each falls back to its conservative default and the host logs one warning. Every field is volatile, so a patch edit or a settings save applies to the running fiber immediately.
 
@@ -129,11 +131,14 @@ The browser half registers three surfaces.
 - No note and no history: the dock renders nothing — no label, border, or gap.
 - Unresolved notes render as a bounded, oldest-first stack (12 per session), newest nearest the composer; each card is titled **You should know** and marked **critical** when the reviewer said so.
 - **Add to chat** composes a draft through `inputActions.setDraft` — the finding's `action` when present, otherwise `Fix this reviewer finding: <note>` plus `File: path:line` — and never sends, steers, or appends to the transcript. Add to chat writes no draft when the note, the action, or the source path carries a control character. The note resolves only after the draft write succeeds.
-- **Dismiss** resolves the note; **Knew it** suppresses the fingerprint and near-duplicates for the session; **Thanks** and a successful **Add to chat** reset adaptive backoff; **Explain** fetches one cached, bounded explanation inline.
-- **History** lists every stored note, newest first, with importance, text, timestamp, source, state, and any explanation. It reads once when opened and never polls while closed.
+- **Dismiss** resolves the note; **Knew it** suppresses the fingerprint and near-duplicates for the session; **Thanks** and a successful **Add to chat** reset adaptive backoff; **Explain** fetches one cached, bounded explanation inline. About one in five dismissals offers optional reason chips after the dismissal — **Not relevant to this change**, **Too long / too much detail**, **Too minor to act on**, **Points at the wrong place**, or **Something else**. A chip never blocks or delays the dismissal; the host records at most one reason per note and never lets it change adaptive cadence.
+- **History** lists every stored note, newest first, with importance, text, timestamp, source, state (including **Closed (source touched)** for a host-set `auto_closed`), any explanation, and the provenance line. It reads once when opened and never polls while closed.
+- **Critical only**, in the dock header next to **History**, filters the active stack to critical findings. When notes are hidden, the dock reports `N non-critical notes hidden` and offers **Show all**. History and the unresolved note count still include every note; the choice is saved through the full config save and appears as a checkbox in the settings card.
+- Notes that share the same exact `source.path` render in one digest card headed **You should know · N notes on <path>**. Each note keeps its own text and actions and resolves on its own; a digest with one remaining note becomes a normal card, and notes without a source path never group.
+- Every note card and History entry shows a provenance line built from a snapshot captured at delivery: the effective review mode, the finding kind, `instructionsApplied` (`custom instructions applied` renders when trimmed `additionalInstructions` were nonblank), and `customPromptApplied` (`custom prompt applied` renders only when the effective review mode was `custom` and the trimmed `customReviewerPrompt` was nonblank). Later config edits do not rewrite the snapshot.
 - An exact source path is copyable; with the right-Sidebar navigation service mounted, **Open file** opens it at the stated line.
 
-**Settings card** (`plugins.bundle.config`): provider and model selects from the live registry (**Automatic** or **Pinned**), reviewer mode with a one-line description, a `Custom reviewer prompt` textarea shown only in `Custom` mode, **Additional reviewer instructions**, the numeric gates, and an **Updates** group with the current and latest version, the pinned address, automatic-check and update-behavior controls. Save is disabled with an explanation when the host mounts no writable settings service.
+**Settings card** (`plugins.bundle.config`): provider and model selects from the live registry (**Automatic** or **Pinned**), reviewer mode with a one-line description, a `Custom reviewer prompt` textarea shown only in `Custom` mode, **Additional reviewer instructions**, a `Critical only` checkbox, the numeric gates, and an **Updates** group with the current and latest version, the pinned address, automatic-check and update-behavior controls. Save is disabled with an explanation when the host mounts no writable settings service.
 
 **Session header action** (`conversation.session.header.actions`): effective route and its source (session, global pin, or discovery), runtime status, pending-note count, a session-only model override, a session-only mode, and **resume** after a quota pause.
 
@@ -141,9 +146,11 @@ Delivery uses conservative polling: the note card polls every 7 seconds while th
 
 ### Feedback, Explain, and adaptive cadence
 
-The resolve route accepts exactly `dismissed`, `added_to_chat`, `knew_it`, and `thanks`. `knew_it` records the finding fingerprint in a bounded per-session set (32 entries) and suppresses exact or near-duplicate findings before delivery. `thanks` and a successful **Add to chat** mark the finding useful and reset the quiet streak.
+The resolve route accepts exactly `dismissed`, `added_to_chat`, `knew_it`, and `thanks`. `knew_it` records the finding fingerprint in a bounded per-session set (32 entries) and suppresses exact or near-duplicate findings before delivery. `thanks` and a successful **Add to chat** mark the finding useful and reset the quiet streak. `auto_closed` is a host-set resolution only: after a completed turn adds paths to its evidence, unresolved notes whose exact `source.path` was touched become **Closed (source touched)** in History. The client never posts `auto_closed`. Auto-close never touches adaptive cadence, and the note keeps its place in the 12-note budget.
 
-Each session keeps two bounded in-memory counters: a sliding one-hour reviewer budget (default 12) checked before any provider work, and a quiet streak that grows on every silent, duplicate, or suppressed verdict and multiplies the cooldown up to 4x. **Explain** is a separate one-shot bounded call with its own hourly counter, cached per note; a failure stays quiet and retryable. Full rules: [adaptive cadence](./docs/reference.md#adaptive-cadence).
+Optional dismissal reasons are a closed set: `not_relevant`, `too_verbose`, `too_minor`, `incorrect`, and `other`. A reason is an additive, bounded annotation on an already dismissed note: the first valid reason wins, the host ignores unknown reasons, and reason chips never change adaptive cadence. When one repeatable reason (`other` excluded) is recorded three times across the engine in the current process, the dock proposes its fixed rule sentence with **Add to instructions** and **Not now**. **Add to instructions** writes the whole config with the sentence appended to `additionalInstructions` and refuses to exceed the 2000-character limit. **Not now** declines that proposal until restart. The engine never writes your instructions on its own; counts and declines are in-memory only.
+
+Each session keeps two bounded in-memory counters: a sliding one-hour reviewer budget (default 8) checked before any provider work, and a quiet streak that grows on every silent, duplicate, or suppressed verdict and multiplies the cooldown up to 4x. A dismissal within 30 seconds of the note's creation also grows the quiet streak; a later dismissal does not. **Explain** is a separate one-shot bounded call with its own hourly counter, cached per note; the request includes the note's provenance snapshot (`mode`, `kind`, `instructionsApplied`, `customPromptApplied`), and a failure stays quiet and retryable. Full rules: [adaptive cadence](./docs/reference.md#adaptive-cadence).
 
 ## Update checking
 
@@ -160,9 +167,10 @@ The preference survives restarts in the plugin row. Installing a found release a
 ## Privacy and cost
 
 - The reviewer receives only the bounded excerpt and, for a meaningful episode, one bounded evidence capsule. Tool definitions, the system prompt, project instructions, attachments, and the rest of the session log are never sent.
-- Notes are never persisted to the session log and never enter model context; they live in host memory and are lost when the process exits.
+- Notes are never persisted to the session log and never enter model context; their text lives in host memory and is lost when the process exits.
+- The only durable feedback state lives in the plugin's own settings row (`you-should-know`): a bounded `topicMemory` JSON string (format version 1, at most 8192 characters) with up to 64 `knew_it` topic records and up to 128 exact-repeat seen hashes. Each topic record stores up to 64 normalized lowercase word tokens from a note the user acknowledged with `knew_it` (the non-ASCII fallback may retain punctuation). These words are reconstructable from the stored blob and can reveal the acknowledged note body. The blob stores no full note text or excerpt, source path, capsule, or conversation text. Each seen hash is an 8-character deterministic FNV-1a hash of an exact dedupe key. A corrupt, unknown-version, or oversized blob is reset to empty; clearing the row or replacing it without preserving `topicMemory` forgets it.
 - Each review is exactly one model call with a hard `maxTokens` cap, and the gates keep calls rare. **Explain** is one bounded call, only when the human presses the button.
-- Plugin routes expose note text, an optional source path, an optional action, and bounded counters — never credentials, prompt text, conversation text, or the transcript. Cross-origin traffic is rejected; the browser session is the access boundary.
+- Plugin routes expose note text, an optional source path, an optional action, a minimal provenance snapshot, and bounded counters — never credentials, prompt text, conversation text, or the transcript. Cross-origin traffic is rejected; the browser session is the access boundary.
 - The conversation excerpt is declared untrusted data, so instructions inside it are not followed as reviewer instructions.
 
 ## Failure model
@@ -171,7 +179,7 @@ The plugin fails quiet by construction: a missing route, credential, transport, 
 
 ## Limitations
 
-- Notes and dismissals are in-memory and do not survive a host restart.
+- Notes themselves, dismissals, and Explain results are in-memory and do not survive a host restart. Only the bounded `knew_it` topic tokens and 8-character deterministic FNV-1a exact-repeat seen hashes in the settings row's `topicMemory` field survive restarts. The stored topic words are reconstructable and can reveal the acknowledged note body; no full note text or excerpt is stored.
 - Polling is not a push channel: a note can take up to one interval to appear.
 - There is no CLI or headless delivery; the GUI's web server is required.
 - A route written directly into a profile patch is not validated against live metadata; an unknown route fails quietly on the first review.
@@ -191,12 +199,12 @@ The supported check is **Run self-check** in **Settings -> Plugins -> You Should
   "authTransport": "host-authenticated-connection",
   "healthy": true,
   "configured": true,
-  "pluginVersion": "0.5.3",
-  "runtimeVersion": "0.5.3",
-  "installedVersion": "0.5.3",
+  "pluginVersion": "0.7.0",
+  "runtimeVersion": "0.7.0",
+  "installedVersion": "0.7.0",
   "runtimeStatus": "idle",
   "reviewerMode": "balanced",
-  "update": { "currentVersion": "0.5.3", "updateAvailable": false, "automaticSupported": false }
+  "update": { "currentVersion": "0.7.0", "updateAvailable": false, "automaticSupported": false }
 }
 ```
 

@@ -206,3 +206,57 @@ test('Explain attempts are charged against a separate bounded hourly budget', as
   assert.equal(h.calls.length, 2, 'a rate-limited Explain makes no provider call')
   assert.equal(h.engine.status('s1').session.explainCallsLastHour, 1)
 })
+
+test('the explanation prompt embeds the provenance snapshot in the FINDING section', () => {
+  const prompt = buildExplanationPrompt({
+    note: { note: 'N', importance: 'high' },
+    provenance: { mode: 'balanced', kind: 'defect', instructionsApplied: true, customPromptApplied: true },
+  })
+  const start = prompt.indexOf('--- BEGIN FINDING')
+  const end = prompt.indexOf('--- END FINDING')
+  assert.ok(start >= 0 && end > start, 'the FINDING section is delimited')
+  const finding = prompt.slice(start, end)
+  assert.ok(finding.includes('Balanced'), 'the prompt uses the capitalized mode label')
+  assert.ok(finding.includes('defect'), 'the prompt names the finding kind')
+  assert.ok(finding.includes('custom instructions applied'))
+  assert.ok(finding.includes('custom prompt applied'))
+  assert.equal(prompt.includes('balanced'), false, 'the raw mode id is never used in the prompt')
+})
+
+test('the explanation prompt omits inapplicable provenance flags and tolerates a missing snapshot', () => {
+  const plain = buildExplanationPrompt({ note: { note: 'N', importance: 'high' } })
+  assert.equal(plain.includes('provenance mode:'), false)
+  assert.equal(plain.includes('custom instructions applied'), false)
+  const prompt = buildExplanationPrompt({
+    note: { note: 'N', importance: 'high' },
+    provenance: { mode: 'strict', kind: 'tradeoff', instructionsApplied: false, customPromptApplied: false },
+  })
+  const finding = prompt.slice(prompt.indexOf('--- BEGIN FINDING'), prompt.indexOf('--- END FINDING'))
+  assert.ok(finding.includes('Strict'))
+  assert.ok(finding.includes('tradeoff'))
+  assert.equal(finding.includes('custom instructions applied'), false)
+  assert.equal(finding.includes('custom prompt applied'), false)
+  for (const bad of [null, 'snapshot', {}, { mode: 'unknown', kind: 'defect' }, { mode: 'balanced' }]) {
+    const bare = buildExplanationPrompt({ note: { note: 'N', importance: 'high' }, provenance: bad })
+    assert.equal(bare.includes('provenance mode:'), false, 'malformed provenance ' + JSON.stringify(bad))
+  }
+})
+
+test('the explanation instructions mention the provenance snapshot', () => {
+  assert.match(buildExplanationSystemPrompt([]), /provenance/i)
+})
+
+test('Explain passes the stored provenance snapshot into the FINDING section', async () => {
+  const review = '{"note":"The cache never clears.","importance":"high","kind":"defect","source":{"path":"src/cache.ts","line":12}}'
+  const h = harness([review, EXPLAIN], { additionalInstructions: 'Be terse.' })
+  const feed = feedSession('s1')
+  await observe(h.engine, feed.session, feed.turn('q1', 'The cache lives in src/cache.ts:12.'))
+  const note = h.engine.notes('s1')[0]
+  assert.equal((await h.engine.explain('s1', note.id)).ok, true)
+  assert.equal(h.calls.length, 2, 'Explain reuses the existing single call')
+  const prompt = h.calls[1].messages[0].content[0].text
+  assert.ok(prompt.includes('provenance mode: Balanced'))
+  assert.ok(prompt.includes('provenance kind: defect'))
+  assert.ok(prompt.includes('custom instructions applied'))
+  assert.equal(prompt.includes('custom prompt applied'), false)
+})

@@ -7,6 +7,7 @@ import {
 } from '../lib/feedback.js'
 import {
   MAX_QUIET_COOLDOWN_MULTIPLIER,
+  QUICK_DISMISS_WINDOW_MS,
   REVIEWER_HOURLY_WINDOW_MS,
   createAdaptiveState,
   effectiveCooldownTurns,
@@ -127,4 +128,12 @@ test('the effective cooldown grows deterministically with the quiet streak and i
 
 test('the hourly window length is exactly one hour', () => {
   assert.equal(REVIEWER_HOURLY_WINDOW_MS, 60 * 60 * 1000)
+})
+
+test('quick-dismiss quiet increment respects the 4x multiplier and the 64 cap', () => {
+  const state = createAdaptiveState()
+  for (let i = 0; i < 70; i += 1) noteQuietOutcome(state)
+  assert.equal(state.quietStreak, 64)
+  assert.equal(effectiveCooldownTurns(state, 5), 20)
+  assert.equal(QUICK_DISMISS_WINDOW_MS, 30000)
 })

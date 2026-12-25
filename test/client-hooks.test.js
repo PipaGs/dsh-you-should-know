@@ -151,11 +151,29 @@ function findButton(node) {
   return found
 }
 
+const CHIP_LABELS = [
+  'Not relevant to this change',
+  'Too long / too much detail',
+  'Too minor to act on',
+  'Points at the wrong place',
+  'Something else',
+]
+
+/** The dismiss reason chip buttons that currently render in the dock. */
+function chipButtons(node) {
+  const found = []
+  walk(node, (entry) => {
+    if (typeof entry !== 'object' || entry === null || entry.type !== 'button') return
+    if (CHIP_LABELS.includes(textOf(entry))) found.push(entry)
+  })
+  return found
+}
+
 async function flushAsync() {
   await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-async function loadDock() {
+async function loadDock(options = {}) {
   const source = await readFile(SOURCE_URL, 'utf8')
   const registrations = []
   const listeners = { visibilitychange: new Set() }
@@ -164,6 +182,21 @@ async function loadDock() {
   const dismissCalls = []
   const dismissUrls = []
   const responses = new Map()
+  const historyResponses = new Map()
+  const requests = []
+  const config = {
+    mode: 'automatic',
+    reviewerMode: 'balanced',
+    additionalInstructions: '',
+    customReviewerPrompt: '',
+    minDeltaChars: 1200,
+    cooldownTurns: 3,
+    maxContextMessages: 12,
+    maxTokens: 768,
+    maxReviewerCallsPerHour: 8,
+    criticalOnly: false,
+    ...(options.config || {}),
+  }
 
   const documentMock = {
     visibilityState: 'visible',
@@ -178,15 +211,30 @@ async function loadDock() {
 
   const fetchMock = async (url, init = {}) => {
     if (init && init.method === 'POST') {
+      requests.push({ method: 'POST', url, body: JSON.parse(init.body) })
       dismissUrls.push(url)
       dismissCalls.push(JSON.parse(init.body))
       return { ok: true, json: async () => ({ ok: true, dismissed: true }) }
     }
     fetchCalls.push(url)
+    requests.push({ method: 'GET', url })
+    if (url.startsWith('api/dsh-you-should-know/config')) {
+      return { ok: true, json: async () => ({ ok: true, writable: true, config }) }
+    }
+    if (url.startsWith('api/dsh-you-should-know/history')) {
+      const historySessionId = new URL(url, 'http://localhost').searchParams.get('sessionId')
+      const historyResponder = historyResponses.get(historySessionId)
+      const history = typeof historyResponder === 'function' ? await historyResponder() : historyResponder || []
+      return { ok: true, json: async () => ({ ok: true, history }) }
+    }
     const sessionId = new URL(url, 'http://localhost').searchParams.get('sessionId')
     const responder = responses.get(sessionId)
-    const notes = typeof responder === 'function' ? await responder() : responder || []
-    return { ok: true, json: async () => ({ ok: true, notes }) }
+    const payload = typeof responder === 'function' ? await responder() : responder || []
+    const notes = Array.isArray(payload) ? payload : (payload && payload.notes) || []
+    const historyCount = !Array.isArray(payload) && payload && Number.isInteger(payload.historyCount) ? payload.historyCount : 0
+    const envelope = { ok: true, notes, historyCount }
+    if (!Array.isArray(payload) && payload && 'ruleProposal' in payload) envelope.ruleProposal = payload.ruleProposal
+    return { ok: true, json: async () => envelope }
   }
 
   const sandbox = {
@@ -232,6 +280,8 @@ async function loadDock() {
     dismissCalls,
     dismissUrls,
     responses,
+    historyResponses,
+    requests,
     runIntervals() {
       for (const fn of intervals) if (fn) fn()
     },
@@ -311,6 +361,65 @@ test('a critical note renders as critical and dismisses with its own session and
   await flushAsync()
   assert.deepEqual(env.dismissCalls, [{ sessionId: 'C', noteId: 'C:7', action: 'dismissed' }])
   view.unmount()
+})
+
+test('a history entry resolved as auto_closed renders the Closed (source touched) label', async () => {
+  const env = await loadDock()
+  env.responses.set('A', () => ({ notes: [], historyCount: 1 }))
+  env.historyResponses.set('A', () => [
+    { id: 'A:1', note: 'Guarded finding.', importance: 'high', createdAt: 1, resolved: true, resolution: 'auto_closed' },
+  ])
+
+  const view = env.runtime.mount(env.Dock, { sessionId: 'A' })
+  await flushAsync()
+  const history = findTextButton(view.output, 'History')
+  assert.ok(history, 'the history control renders when a stored entry exists')
+  history.props.onClick()
+  await flushAsync()
+  assert.match(textOf(view.output), /State: Closed \(source touched\)/)
+  view.unmount()
+})
+
+test('dismiss posts immediately and a sampled chip posts a second reason annotation fenced to the owning session', async () => {
+  const env = await loadDock()
+  env.responses.set('A', () => ({ notes: [{ id: 'A:1', note: 'note for A', importance: 'high' }], historyCount: 1 }))
+  env.responses.set('B', () => ({ notes: [], historyCount: 0 }))
+
+  const view = env.runtime.mount(env.Dock, { sessionId: 'A' })
+  await flushAsync()
+  const button = findButton(view.output)
+  assert.ok(button, 'the sampled note renders with its dismiss control')
+  button.props.onClick()
+  assert.equal(findButton(view.output), null, 'the note is hidden immediately')
+  assert.deepEqual(env.dismissCalls, [{ sessionId: 'A', noteId: 'A:1', action: 'dismissed' }])
+  assert.equal('reason' in env.dismissCalls[0], false, 'the immediate dismiss posts no reason key')
+
+  const chips = chipButtons(view.output)
+  assert.equal(chips.length, 5, 'the sampled note shows the five reason chips')
+  const verbose = chips.find((chip) => textOf(chip) === 'Too long / too much detail')
+  assert.ok(verbose, 'the too_verbose chip renders')
+  verbose.props.onClick()
+  await flushAsync()
+  assert.deepEqual(env.dismissCalls, [
+    { sessionId: 'A', noteId: 'A:1', action: 'dismissed' },
+    { sessionId: 'A', noteId: 'A:1', action: 'dismissed', reason: 'too_verbose' },
+  ])
+  view.unmount()
+
+  const fenced = await loadDock()
+  fenced.responses.set('A', () => ({ notes: [{ id: 'A:1', note: 'note for A', importance: 'high' }], historyCount: 1 }))
+  fenced.responses.set('B', () => ({ notes: [], historyCount: 0 }))
+  const other = fenced.runtime.mount(fenced.Dock, { sessionId: 'A' })
+  await flushAsync()
+  findButton(other.output).props.onClick()
+  const staleChips = chipButtons(other.output)
+  assert.equal(staleChips.length, 5, 'the sampled note shows the chip row before the switch')
+  other.render({ sessionId: 'B' })
+  assert.equal(chipButtons(other.output).length, 0, 'the chip row disappears on session switch')
+  staleChips[1].props.onClick()
+  await flushAsync()
+  assert.equal(fenced.dismissCalls.some((call) => call.sessionId === 'B'), false, 'no chip post crosses to session B')
+  other.unmount()
 })
 
 test('polling never fetches while the page is hidden and resumes when it becomes visible', async () => {
@@ -427,5 +536,130 @@ test('the visible note card tracks the responsive composer column instead of a f
   assert.equal(card.props.style.width, '100%', 'the card fills the padded column')
   assert.equal(card.props.style.maxWidth, 'var(--dsh-composer-card-max-width, 952px)', 'the card caps at the composer card width')
 
+  view.unmount()
+})
+
+// --- Rule proposal card actions ------------------------------------------------
+
+const RULE_SENTENCE = 'Keep each note to one or two short sentences; omit background detail.'
+const RULE_MINOR_SENTENCE = 'Raise only findings that clear a strict importance bar; skip nitpicks and minor style issues.'
+
+function findTextButton(node, text) {
+  let found = null
+  walk(node, (entry) => {
+    if (found !== null || typeof entry !== 'object' || entry === null || entry.type !== 'button') return
+    if (textOf(entry).includes(text)) found = entry
+  })
+  return found
+}
+
+async function flushDock() {
+  for (let index = 0; index < 4; index += 1) await flushAsync()
+}
+
+function configUrl(url) {
+  return url.startsWith('api/dsh-you-should-know/config')
+}
+
+test('Add to instructions fetches the current config and posts every field with the sentence appended', async () => {
+  const env = await loadDock({
+    config: {
+      reviewerMode: 'strict',
+      additionalInstructions: 'Existing instruction.',
+      customReviewerPrompt: 'Custom prompt',
+      minDeltaChars: 1200,
+      cooldownTurns: 3,
+      maxContextMessages: 12,
+      maxTokens: 768,
+      maxReviewerCallsPerHour: 9,
+      criticalOnly: true,
+    },
+  })
+  env.responses.set('A', { notes: [], historyCount: 0, ruleProposal: { reasonId: 'too_verbose', sentence: RULE_SENTENCE } })
+  const view = env.runtime.mount(env.Dock, { sessionId: 'A' })
+  await flushDock()
+  assert.ok(textOf(view.output).includes(RULE_SENTENCE))
+  assert.equal(env.dismissCalls.length, 0, 'nothing is written before a human clicks Add')
+  const add = findTextButton(view.output, 'Add to instructions')
+  assert.ok(add)
+  assert.equal(add.props.disabled, false)
+  const getsBefore = env.requests.filter((request) => request.method === 'GET' && configUrl(request.url)).length
+  add.props.onClick()
+  await flushDock()
+  const postIndex = env.requests.findIndex((request) => request.method === 'POST' && configUrl(request.url))
+  assert.ok(postIndex >= 0, 'Add posts the config route')
+  const getsBeforePost = env.requests.slice(0, postIndex).filter((request) => request.method === 'GET' && configUrl(request.url)).length
+  assert.equal(getsBeforePost, getsBefore + 1, 'Add fetches the current config before posting')
+  const configPosts = env.requests.filter((request) => request.method === 'POST' && configUrl(request.url))
+  assert.equal(configPosts.length, 1)
+  assert.deepEqual(configPosts[0].body, {
+    mode: 'automatic',
+    reviewerMode: 'strict',
+    additionalInstructions: 'Existing instruction. ' + RULE_SENTENCE,
+    customReviewerPrompt: 'Custom prompt',
+    minDeltaChars: 1200,
+    cooldownTurns: 3,
+    maxContextMessages: 12,
+    maxTokens: 768,
+    maxReviewerCallsPerHour: 9,
+    criticalOnly: true,
+  })
+  assert.equal(Object.prototype.hasOwnProperty.call(configPosts[0].body, 'provider'), false)
+  assert.equal(Object.prototype.hasOwnProperty.call(configPosts[0].body, 'model'), false)
+  assert.equal(findTextButton(view.output, 'Add to instructions'), null, 'a successful Add removes the card')
+  view.unmount()
+})
+
+test('Add to instructions keeps the pinned provider and model in the full config payload', async () => {
+  const env = await loadDock({
+    config: {
+      mode: 'pinned',
+      provider: 'alpha',
+      model: 'a-model',
+      reviewerMode: 'custom',
+      additionalInstructions: '',
+      customReviewerPrompt: 'Only the custom prompt.',
+      maxReviewerCallsPerHour: 7,
+    },
+  })
+  env.responses.set('A', { notes: [], historyCount: 0, ruleProposal: { reasonId: 'too_verbose', sentence: RULE_SENTENCE } })
+  const view = env.runtime.mount(env.Dock, { sessionId: 'A' })
+  await flushDock()
+  findTextButton(view.output, 'Add to instructions').props.onClick()
+  await flushDock()
+  const configPosts = env.requests.filter((request) => request.method === 'POST' && configUrl(request.url))
+  assert.equal(configPosts.length, 1)
+  assert.deepEqual(configPosts[0].body, {
+    mode: 'pinned',
+    provider: 'alpha',
+    model: 'a-model',
+    reviewerMode: 'custom',
+    additionalInstructions: RULE_SENTENCE,
+    customReviewerPrompt: 'Only the custom prompt.',
+    minDeltaChars: 1200,
+    cooldownTurns: 3,
+    maxContextMessages: 12,
+    maxTokens: 768,
+    maxReviewerCallsPerHour: 7,
+    criticalOnly: false,
+  })
+  view.unmount()
+})
+
+test('Not now posts the decline action on the session route and writes no config', async () => {
+  const env = await loadDock()
+  env.responses.set('A', { notes: [], historyCount: 0, ruleProposal: { reasonId: 'too_minor', sentence: RULE_MINOR_SENTENCE } })
+  const view = env.runtime.mount(env.Dock, { sessionId: 'A' })
+  await flushDock()
+  assert.equal(env.dismissCalls.length, 0, 'nothing is declined before a human clicks Not now')
+  const notNow = findTextButton(view.output, 'Not now')
+  assert.ok(notNow)
+  notNow.props.onClick()
+  await flushDock()
+  assert.equal(env.dismissUrls.length, 1)
+  assert.equal(env.dismissUrls[0], 'api/dsh-you-should-know/session')
+  assert.deepEqual(env.dismissCalls[0], { action: 'decline-rule-proposal', sessionId: 'A', reasonId: 'too_minor' })
+  assert.equal(env.requests.filter((request) => request.method === 'POST' && configUrl(request.url)).length, 0, 'Not now never writes config')
+  assert.equal(findTextButton(view.output, 'Not now'), null, 'a successful decline removes the card')
   view.unmount()
 })

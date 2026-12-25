@@ -709,6 +709,9 @@ test('notes handler answers with the session notes and rejects non-GET', async (
       return [{ id: 's1:1', note: 'N', importance: 'high', createdAt: 7 }]
     },
     historyCount: () => 1,
+    ruleProposal: () => null,
+    status: () => ({ session: { noteCount: 1 } }),
+    config: () => ({ criticalOnly: true }),
     dismiss() {
       return false
     },
@@ -718,12 +721,12 @@ test('notes handler answers with the session notes and rejects non-GET', async (
   const ok = fakeResponse()
   await handlers.notes({ method: 'GET', url: '/dsh-you-should-know/notes?sessionId=s1' }, ok)
   assert.equal(ok.status, 200)
-  assert.deepEqual(JSON.parse(ok.body), { ok: true, notes: [{ id: 's1:1', note: 'N', importance: 'high', createdAt: 7 }], historyCount: 1 })
+  assert.deepEqual(JSON.parse(ok.body), { ok: true, notes: [{ id: 's1:1', note: 'N', importance: 'high', createdAt: 7 }], historyCount: 1, noteCount: 1, criticalOnly: true })
   assert.equal(engine.calls.at(-1), 's1')
 
   const missing = fakeResponse()
   await handlers.notes({ method: 'GET', url: '/dsh-you-should-know/notes' }, missing)
-  assert.deepEqual(JSON.parse(missing.body), { ok: true, notes: [{ id: 's1:1', note: 'N', importance: 'high', createdAt: 7 }], historyCount: 1 })
+  assert.deepEqual(JSON.parse(missing.body), { ok: true, notes: [{ id: 's1:1', note: 'N', importance: 'high', createdAt: 7 }], historyCount: 1, noteCount: 1, criticalOnly: true })
   assert.equal(engine.calls.at(-1), '')
 
   const rejected = fakeResponse()
@@ -852,6 +855,9 @@ test('notes and dismiss reject a foreign Origin', async () => {
       return []
     },
     historyCount: () => 0,
+    ruleProposal: () => null,
+    status: () => ({ session: null }),
+    config: () => ({ criticalOnly: false }),
     dismiss() {
       throw new Error('dismiss must not run for a foreign origin')
     },
@@ -875,7 +881,7 @@ test('notes and dismiss reject a foreign Origin', async () => {
 })
 
 test('a HEAD notes request answers without a body', async () => {
-  const engine = { notes: () => [{ id: 's1:1', note: 'N', importance: 'high', createdAt: 1 }], historyCount: () => 0, dismiss: () => false }
+  const engine = { notes: () => [{ id: 's1:1', note: 'N', importance: 'high', createdAt: 1 }], historyCount: () => 0, dismiss: () => false, ruleProposal: () => null, status: () => ({ session: null }), config: () => ({ criticalOnly: false }) }
   const handlers = createRequestHandlers(engine)
   const response = fakeResponse()
   await handlers.notes({ method: 'HEAD', url: '/dsh-you-should-know/notes?sessionId=s1' }, response)
@@ -979,6 +985,9 @@ test('an overlong or non-string session id reads nothing', async () => {
       return []
     },
     historyCount: () => 0,
+    ruleProposal: () => null,
+    status: () => ({ session: null }),
+    config: () => ({ criticalOnly: false }),
     dismiss() {
       return false
     },
@@ -1015,6 +1024,9 @@ test('fetch notes handler answers a Request with a no-store Response and rejects
       return [{ id: 's1:1', note: 'N', importance: 'high', createdAt: 7 }]
     },
     historyCount: () => 1,
+    ruleProposal: () => null,
+    status: () => ({ session: { noteCount: 1 } }),
+    config: () => ({ criticalOnly: true }),
     dismiss: () => false,
   }
   const handlers = createFetchHandlers(engine)
@@ -1023,7 +1035,7 @@ test('fetch notes handler answers a Request with a no-store Response and rejects
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('cache-control'), 'no-store')
   assert.match(response.headers.get('content-type'), /application\/json/)
-  assert.deepEqual(await response.json(), { ok: true, notes: [{ id: 's1:1', note: 'N', importance: 'high', createdAt: 7 }], historyCount: 1 })
+  assert.deepEqual(await response.json(), { ok: true, notes: [{ id: 's1:1', note: 'N', importance: 'high', createdAt: 7 }], historyCount: 1, noteCount: 1, criticalOnly: true })
   assert.deepEqual(calls, ['s1'])
 
   const head = await handlers.notes(new Request('http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=s1', { method: 'HEAD' }))
@@ -1175,6 +1187,7 @@ test('fetch handlers bound the session id and fail quiet instead of throwing', a
       return []
     },
     historyCount: () => 0,
+    ruleProposal: () => null,
     dismiss: () => false,
     status() {
       throw new Error('engine exploded')

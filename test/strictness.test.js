@@ -214,7 +214,7 @@ async function observeAndSettle(engine, session) {
 test('the config schema accepts a bounded hourly reviewer-call budget', () => {
   // A volatile schema field is handed back as the loader's live reference.
   assert.equal(Config({ maxReviewerCallsPerHour: 24 }).maxReviewerCallsPerHour.get(), 24)
-  assert.equal(Config({}).maxReviewerCallsPerHour.get(), 12)
+  assert.equal(Config({}).maxReviewerCallsPerHour.get(), 8)
   assert.throws(() => Config({ maxReviewerCallsPerHour: 0 }))
   assert.throws(() => Config({ maxReviewerCallsPerHour: 61 }))
 })

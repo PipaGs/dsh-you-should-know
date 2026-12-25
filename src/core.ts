@@ -8,6 +8,7 @@
 
 import { RUNTIME_LIMITS, RUNTIME_STATUS, createRuntime } from './runtime.js'
 import {
+  QUICK_DISMISS_WINDOW_MS,
   createAdaptiveState,
   effectiveCooldownTurns,
   isQuietOutcome,
@@ -24,12 +25,18 @@ import {
   parseExplanation,
 } from './explain.js'
 import {
+  DISMISS_REASONS,
   FEEDBACK_RESOLUTIONS,
+  REPEAT_RULE_THRESHOLD,
+  RULE_SENTENCES,
   SUPPRESSING_RESOLUTION,
   USEFUL_RESOLUTIONS,
   createFingerprintSet,
+  createDurableTopicMemory,
+  isDismissReason,
   isFeedbackResolution,
 } from './feedback.js'
+import type { DismissReason } from './feedback.js'
 import { buildReviewProfileSection } from './review-profile.js'
 import {
   DEFAULT_REVIEW_MODE,
@@ -53,6 +60,9 @@ type ReviewerImportance = (typeof IMPORTANCE)[number]
 /** The four exact human feedback resolutions. */
 type FeedbackResolution = 'dismissed' | 'added_to_chat' | 'knew_it' | 'thanks'
 
+/** A stored resolution: the human actions plus the host-set source-touch closure. */
+export type StoredResolution = FeedbackResolution | 'auto_closed'
+
 /** One terminal/observable runtime state; the closed vocabulary RUNTIME_STATUS exports. */
 type RuntimeStatus = (typeof RUNTIME_STATUS)[keyof typeof RUNTIME_STATUS]
 
@@ -70,6 +80,7 @@ interface ReviewerConfig {
   maxTokens: number
   maxReviewerCallsPerHour: number
   recentCheckDiagnostics: boolean
+  criticalOnly: boolean
 }
 
 /** The config fields that carry an accepted integer bound in LIMITS. */
@@ -201,16 +212,26 @@ interface StoredNote {
   importance: ReviewerImportance | null
   createdAt: number
   resolved: boolean
-  resolution?: FeedbackResolution
+  resolution?: StoredResolution
   resolvedAt?: number
+  dismissReason?: DismissReason
   source?: ReviewerSource
   action?: string
   kind?: NoteKind
   because?: string
+  provenance?: NoteProvenance
   evidenceCapsule?: string
   explanation?: string
   explanationAt?: number
   explanationPending?: Promise<ExplainResult>
+}
+
+/** The delivery-time provenance snapshot of one finding. */
+export interface NoteProvenance {
+  mode: ReviewMode
+  kind: NoteKind
+  instructionsApplied: boolean
+  customPromptApplied: boolean
 }
 
 /** The active view of one finding, matching the notes route. */
@@ -220,6 +241,7 @@ interface NoteView {
   importance: ReviewerImportance | null
   createdAt: number
   kind?: NoteKind
+  provenance?: NoteProvenance
   explanation?: string
   action?: string
   because?: string
@@ -229,8 +251,9 @@ interface NoteView {
 /** The history view of one finding: an active view plus its resolution state. */
 interface HistoryView extends NoteView {
   resolved: boolean
-  resolution?: FeedbackResolution
+  resolution?: StoredResolution
   resolvedAt?: number
+  dismissReason?: DismissReason
 }
 
 /** One model-stream step, as the runtime and the explainer read it. */
@@ -366,6 +389,8 @@ interface EngineOptions {
   explainDeadlineMs?: number
   routeDeadlineMs?: number
   getHostLanguage?: () => unknown
+  topicMemory?: string
+  onDurableChange?: (blob: string) => void
 }
 
 /** The Node request members the plugin route handlers read. */
@@ -449,6 +474,7 @@ interface ConfigView {
   maxTokens: number
   maxReviewerCallsPerHour: number
   recentCheckDiagnostics: boolean
+  criticalOnly: boolean
 }
 
 /** The bounded per-session diagnostic snapshot. */
@@ -544,13 +570,15 @@ export const DEFAULT_CONFIG = Object.freeze({
   additionalInstructions: '',
   customReviewerPrompt: '',
   minDeltaChars: 1200,
-  cooldownTurns: 3,
+  cooldownTurns: 5,
   maxContextMessages: 12,
   maxTokens: 768,
-  maxReviewerCallsPerHour: 12,
+  maxReviewerCallsPerHour: 8,
   // Opt-in only: the default never keeps a recent-check history, so the
   // status route and every counter keep their existing shape.
   recentCheckDiagnostics: false,
+  // Active-note view filter: when on, notes() shows only critical findings.
+  criticalOnly: false,
 })
 
 /** Accepted bounds and internal safety budgets (not user-configurable). */
@@ -724,6 +752,7 @@ export function normalizeConfig(raw: unknown): { config: ReviewerConfig; warning
       maxTokens: readBoundedInt(input.maxTokens, 'maxTokens', warnings),
       maxReviewerCallsPerHour: readBoundedInt(input.maxReviewerCallsPerHour, 'maxReviewerCallsPerHour', warnings),
       recentCheckDiagnostics: readBooleanFlag(input.recentCheckDiagnostics, 'recentCheckDiagnostics', warnings),
+      criticalOnly: readBooleanFlag(input.criticalOnly, 'criticalOnly', warnings),
     },
     warnings,
   }
@@ -776,7 +805,7 @@ function readReviewMode(value: unknown, warnings: string[]): ReviewMode {
  * value uses the default, and any other type falls back to it with one
  * warning, so a malformed row can never enable diagnostics.
  */
-function readBooleanFlag(value: unknown, field: 'recentCheckDiagnostics', warnings: string[]): boolean {
+function readBooleanFlag(value: unknown, field: 'recentCheckDiagnostics' | 'criticalOnly', warnings: string[]): boolean {
   if (value === undefined) return DEFAULT_CONFIG[field]
   if (typeof value !== 'boolean') {
     warnings.push(`${field} must be a boolean; using the default ${DEFAULT_CONFIG[field]}`)
@@ -1651,6 +1680,15 @@ export function createEngine(options: EngineOptions) {
   const overrides = new Map<string, ReviewerRoute>()
   // Exact per-session strictness-mode overrides, bounded like the route pins.
   const sessionModes = new Map<string, ReviewMode>()
+  // Engine-wide dismissal-reason counts, bounded by the closed reason ids and
+  // held in memory only: a fresh engine (a restart) starts every count at zero.
+  const reasonCounts = new Map<DismissReason, number>()
+  // Engine-wide human declines of rule proposals, in-process only: a fresh
+  // engine (a restart) starts with no declines, like the reason counts.
+  const declinedReasons = new Set<DismissReason>()
+  // Durable topic memory is engine-wide: it outlives a session and is seeded
+  // from the settings row. The store is seeded once at engine creation.
+  const durable = createDurableTopicMemory(options.topicMemory)
   let noteSequence = 0
   let disposed = false
   // Increments on every transition into the disabled state. A review captures
@@ -1780,8 +1818,11 @@ export function createEngine(options: EngineOptions) {
     // reworded repeat is suppressed too.
     if (state.knownFingerprints.matches(key)) return 'suppressed'
     if (state.seen.has(key)) return 'duplicate'
+    if (durable.matchesTopic(key, now())) return 'suppressed'
+    if (durable.hasSeen(key)) return 'duplicate'
     if (state.notes.length >= LIMITS.maxNotesPerSession) return 'budget'
     state.seen.add(key)
+    durable.recordSeen(key, now())
     const note: StoredNote = {
       id: `${sessionId}:${noteSequence += 1}`,
       note: verdict.note,
@@ -1799,6 +1840,14 @@ export function createEngine(options: EngineOptions) {
     // The quoted basis travels with the class that required it; a class without
     // a quotation stores none.
     if (verdict.because !== undefined) note.because = verdict.because
+    // The provenance snapshot captures the effective mode and the delivery-time
+    // config; a later config change never rewrites a stored snapshot.
+    note.provenance = {
+      mode: state.reviewMode,
+      kind: note.kind,
+      instructionsApplied: config.additionalInstructions.trim() !== '',
+      customPromptApplied: state.reviewMode === 'custom' && config.customReviewerPrompt.trim() !== '',
+    }
     // The bounded episode evidence is retained for a later Explain call only.
     // It is never exposed by the notes route, the history route, or diagnostics.
     if (typeof state.lastEvidenceCapsule === 'string' && state.lastEvidenceCapsule !== '') {
@@ -1806,6 +1855,7 @@ export function createEngine(options: EngineOptions) {
     }
     state.notes.push(note)
     state.lastNote = note
+    options.onDurableChange?.(durable.serialize())
     return 'noted'
   }
 
@@ -2234,6 +2284,25 @@ export function createEngine(options: EngineOptions) {
     // new epoch, so this review cannot write a record into re-enabled history.
     const reviewEpoch = diagnosticsEpoch
 
+    // The completed turn's evidence is collected once, before the review gates:
+    // host-set source-touch closure runs even when a gate skips the review, and
+    // the same evidence object is reused for the later review decision.
+    const evidence = collectEpisodeEvidence(state.events, turn)
+    // Close pre-existing active notes whose exact source path this turn touched.
+    // The match is exact and case-sensitive. A note delivered on this turn is
+    // not yet in state.notes, so it cannot close itself. auto_closed is host-set
+    // only, never touches adaptive, and keeps the note in state.notes so no
+    // budget slot is freed.
+    const touchedResources = new Set(evidence.resources)
+    for (const note of state.notes) {
+      if (note.resolved === true) continue
+      const sourcePath = note.source === undefined ? undefined : note.source.path
+      if (typeof sourcePath !== 'string' || sourcePath === '' || !touchedResources.has(sourcePath)) continue
+      note.resolved = true
+      note.resolution = 'auto_closed'
+      note.resolvedAt = now()
+    }
+
     if (state.inFlight) return { status: 'busy' }
     if (state.notes.length >= LIMITS.maxNotesPerSession) return { status: 'budget' }
     if (state.turnIndex - state.lastReviewTurn < effectiveCooldownTurns(state.adaptive, config.cooldownTurns)) return { status: 'cooldown' }
@@ -2243,7 +2312,6 @@ export function createEngine(options: EngineOptions) {
     // A completed turn is one episode. Public tool/subagent metadata makes the
     // episode review-eligible even when the assistant prose is short; the text
     // delta and the cooldown stay as secondary backpressure guards.
-    const evidence = collectEpisodeEvidence(state.events, turn)
     const meaningful = evidence.meaningful === true
     if (turnOutputFrom(state, turn) === '' && !meaningful) return { status: 'empty' }
     if (!meaningful && state.deltaChars < config.minDeltaChars) return { status: 'delta' }
@@ -2359,6 +2427,7 @@ export function createEngine(options: EngineOptions) {
     view.kind = note.kind === undefined ? UNCLASSIFIED_KIND : note.kind
     // A produced explanation is human-only and already bounded by the parser.
     if (typeof note.explanation === 'string' && note.explanation !== '') view.explanation = note.explanation
+    if (note.provenance !== undefined) view.provenance = { ...note.provenance }
     if (note.action !== undefined) view.action = note.action
     if (note.because !== undefined) view.because = note.because
     if (note.source !== undefined) {
@@ -2373,7 +2442,9 @@ export function createEngine(options: EngineOptions) {
     if (typeof sessionId !== 'string' || sessionId === '') return []
     const state = sessions.get(sessionId)
     if (state === undefined) return []
-    return pendingNotes(state).map(activeView)
+    const pending = pendingNotes(state)
+    const visible = config.criticalOnly ? pending.filter((note) => note.importance === 'critical') : pending
+    return visible.map(activeView)
   }
 
   /**
@@ -2390,6 +2461,7 @@ export function createEngine(options: EngineOptions) {
       if (note.resolved === true) {
         view.resolution = note.resolution
         view.resolvedAt = note.resolvedAt
+        if (note.dismissReason !== undefined) view.dismissReason = note.dismissReason
       }
       return view
     })
@@ -2420,9 +2492,17 @@ export function createEngine(options: EngineOptions) {
     if (resolution === SUPPRESSING_RESOLUTION) {
       // Knew it strengthens suppression for this exact fingerprint and is
       // deliberately NOT treated as a useful new discovery.
-      state.knownFingerprints.add(dedupeKey(note.note))
+      const knownKey = dedupeKey(note.note)
+      state.knownFingerprints.add(knownKey)
+      durable.addTopic(knownKey, now())
+      options.onDurableChange?.(durable.serialize())
     } else if (USEFUL_RESOLUTIONS.includes(resolution)) {
       resetQuiet(state.adaptive)
+    } else if (resolution === 'dismissed' && now() - note.createdAt <= QUICK_DISMISS_WINDOW_MS) {
+      // A quick dismissal means the card was not worth the interruption, so it
+      // grows the quiet streak exactly like a quiet reviewer outcome. Only the
+      // first dismissal reaches this branch; a resolved note returned false above.
+      noteQuietOutcome(state.adaptive)
     }
     return true
   }
@@ -2463,6 +2543,7 @@ export function createEngine(options: EngineOptions) {
           note,
           excerpt: collectContext(state.messages, state.messageLimit),
           capsule: typeof note.evidenceCapsule === 'string' ? note.evidenceCapsule : '',
+          provenance: note.provenance,
         })
         const result = await consumeExplanation(llm, route, system, message)
         if (result.kind !== 'ok') {
@@ -2488,6 +2569,66 @@ export function createEngine(options: EngineOptions) {
   /** Backward-compatible manual dismissal: a resolve with the dismissed action. */
   function dismiss(sessionId: unknown, noteId: unknown): boolean {
     return resolve(sessionId, noteId, 'dismissed')
+  }
+
+  /**
+   * Record the first valid human reason for an already-dismissed note. The
+   * note keeps its resolution: this never re-resolves it and never touches
+   * adaptive state. Only the first valid reason wins, and each recorded reason
+   * increments the engine-wide count exactly once.
+   *
+   * @returns whether this call recorded the reason.
+   */
+  function annotateDismissReason(sessionId: unknown, noteId: unknown, reason: unknown): boolean {
+    if (typeof sessionId !== 'string' || typeof noteId !== 'string') return false
+    if (!isDismissReason(reason)) return false
+    const state = sessions.get(sessionId)
+    if (state === undefined) return false
+    const note = state.notes.find((candidate) => candidate.id === noteId)
+    if (note === undefined) return false
+    if (note.resolved !== true || note.resolution !== 'dismissed') return false
+    if (note.dismissReason !== undefined) return false
+    note.dismissReason = reason
+    reasonCounts.set(reason, (reasonCounts.get(reason) ?? 0) + 1)
+    return true
+  }
+
+  /** The engine-wide count for one closed reason id; an unknown id counts zero. */
+  function dismissReasonCount(reasonId: unknown): number {
+    if (!isDismissReason(reasonId)) return 0
+    return reasonCounts.get(reasonId) ?? 0
+  }
+
+  /**
+   * The first repeatable dismiss reason that earned a rule proposal: its
+   * engine-wide count reached the threshold, the human has not declined it,
+   * and its exact sentence is not already part of additionalInstructions.
+   * 'other' never proposes because it carries no rule sentence.
+   */
+  function ruleProposal(): { reasonId: DismissReason; sentence: string } | null {
+    const instructions = typeof config.additionalInstructions === 'string' ? config.additionalInstructions : ''
+    for (const reason of DISMISS_REASONS) {
+      if (reason === 'other') continue
+      if (dismissReasonCount(reason) < REPEAT_RULE_THRESHOLD) continue
+      if (declinedReasons.has(reason)) continue
+      const sentence = RULE_SENTENCES[reason]
+      if (instructions.includes(sentence)) continue
+      return { reasonId: reason, sentence }
+    }
+    return null
+  }
+
+  /**
+   * Record a human decline of one reason's rule proposal. The declined set is
+   * engine-wide and in-process only, like the reason counts. An unknown id
+   * declines nothing.
+   *
+   * @returns whether the id was a known closed reason.
+   */
+  function declineRuleProposal(reasonId: unknown): boolean {
+    if (!isDismissReason(reasonId)) return false
+    declinedReasons.add(reasonId)
+    return true
   }
 
   function forget(sessionId: unknown): boolean {
@@ -2779,6 +2920,7 @@ export function createEngine(options: EngineOptions) {
       maxTokens: config.maxTokens,
       maxReviewerCallsPerHour: config.maxReviewerCallsPerHour,
       recentCheckDiagnostics: config.recentCheckDiagnostics === true,
+      criticalOnly: config.criticalOnly === true,
     }
   }
 
@@ -2790,6 +2932,10 @@ export function createEngine(options: EngineOptions) {
     explain,
     resolve,
     dismiss,
+    annotateDismissReason,
+    dismissReasonCount,
+    ruleProposal,
+    declineRuleProposal,
     forget,
     resume,
     status,
@@ -2802,6 +2948,7 @@ export function createEngine(options: EngineOptions) {
     updateConfig,
     dispose,
     diagnostics,
+    durableTopicMemory: () => durable.serialize(),
   }
 }
 
@@ -2991,7 +3138,12 @@ export function createRequestHandlers(engine: Engine) {
       return
     }
     const sessionId = requestSessionId(request)
-    sendJson(response, 200, { ok: true, notes: engine.notes(sessionId), historyCount: engine.historyCount(sessionId) }, request.method === 'HEAD')
+    const proposal = engine.ruleProposal()
+    const notes = engine.notes(sessionId)
+    const historyCount = engine.historyCount(sessionId)
+    const noteCount = engine.status(sessionId).session?.noteCount ?? 0
+    const criticalOnly = engine.config().criticalOnly === true
+    sendJson(response, 200, { ok: true, notes, historyCount, noteCount, criticalOnly, ...(proposal === null ? {} : { ruleProposal: proposal }) }, request.method === 'HEAD')
   }
 
   // Read-only bounded notification history for one session: every stored note,
@@ -3029,7 +3181,14 @@ export function createRequestHandlers(engine: Engine) {
       sendJson(response, 400, { ok: false, error: 'invalid-action' })
       return
     }
-    sendJson(response, 200, resolutionPayload(applyResolution(engine, body, resolution), resolution))
+    const resolved = applyResolution(engine, body, resolution)
+    // The optional reason annotates an already-dismissed note after the
+    // resolution. An absent reason skips the seam entirely; an unknown reason
+    // is ignored by the engine, so neither ever fails the dismissal itself.
+    if (body.reason !== undefined) {
+      engine.annotateDismissReason(readSessionId(body.sessionId), readNoteId(body.noteId), body.reason)
+    }
+    sendJson(response, 200, resolutionPayload(resolved, resolution))
   }
 
   // Read-only: the status route exposes the engine's bounded diagnostic
@@ -3144,7 +3303,12 @@ export function createFetchHandlers(engine: Engine) {
     return quiet(async () => {
       if (request.method !== 'GET' && request.method !== 'HEAD') return methodNotAllowed('GET, HEAD')
       const sessionId = fetchSessionId(request)
-      return jsonResponse(200, { ok: true, notes: engine.notes(sessionId), historyCount: engine.historyCount(sessionId) }, request.method === 'HEAD')
+      const proposal = engine.ruleProposal()
+      const notes = engine.notes(sessionId)
+      const historyCount = engine.historyCount(sessionId)
+      const noteCount = engine.status(sessionId).session?.noteCount ?? 0
+      const criticalOnly = engine.config().criticalOnly === true
+      return jsonResponse(200, { ok: true, notes, historyCount, noteCount, criticalOnly, ...(proposal === null ? {} : { ruleProposal: proposal }) }, request.method === 'HEAD')
     })
   }
 
@@ -3163,7 +3327,12 @@ export function createFetchHandlers(engine: Engine) {
       if (body === undefined) return jsonResponse(400, { ok: false, error: 'invalid-body' })
       const resolution = readResolution(body)
       if (resolution === null) return jsonResponse(400, { ok: false, error: 'invalid-action' })
-      return jsonResponse(200, resolutionPayload(applyResolution(engine, body, resolution), resolution))
+      const resolved = applyResolution(engine, body, resolution)
+      // The same optional-reason contract as the Node-style dismiss handler.
+      if (body.reason !== undefined) {
+        engine.annotateDismissReason(readSessionId(body.sessionId), readNoteId(body.noteId), body.reason)
+      }
+      return jsonResponse(200, resolutionPayload(resolved, resolution))
     })
   }
 
@@ -3238,6 +3407,13 @@ export function createFetchHandlers(engine: Engine) {
       if (action === 'resume') {
         return jsonResponse(200, { ok: true, action, resumed: engine.resume(sessionId) })
       }
+      // The decline action rides the existing session route: one bounded
+      // in-process flag, no config write and no new route capability.
+      if (action === 'decline-rule-proposal') {
+        const declined = engine.declineRuleProposal(body.reasonId)
+        if (!declined) return jsonResponse(400, { ok: false, error: 'invalid-reason' })
+        return jsonResponse(200, { ok: true, action, declined: true })
+      }
       return jsonResponse(400, { ok: false, error: 'unsupported-action' })
     })
   }
@@ -3291,7 +3467,7 @@ function numericFieldsValid(input: Record<string, unknown>): boolean {
 function readConfigFields(input: Record<string, unknown>, warnings: string[]): Record<string, unknown> {
   const { config } = normalizeConfig(input)
   const patch: Record<string, unknown> = {}
-  for (const field of (['minDeltaChars', 'cooldownTurns', 'maxContextMessages', 'maxTokens', 'maxReviewerCallsPerHour', 'reviewerMode', 'additionalInstructions', 'customReviewerPrompt', 'recentCheckDiagnostics'] as const)) {
+  for (const field of (['minDeltaChars', 'cooldownTurns', 'maxContextMessages', 'maxTokens', 'maxReviewerCallsPerHour', 'reviewerMode', 'additionalInstructions', 'customReviewerPrompt', 'recentCheckDiagnostics', 'criticalOnly'] as const)) {
     if (input[field] !== undefined) patch[field] = config[field]
   }
   for (const warning of warnings) {
@@ -3318,6 +3494,7 @@ function configView(config: ReviewerConfig): ConfigView {
     maxTokens: config.maxTokens,
     maxReviewerCallsPerHour: config.maxReviewerCallsPerHour,
     recentCheckDiagnostics: config.recentCheckDiagnostics === true,
+    criticalOnly: config.criticalOnly === true,
   }
   return provider !== '' && model !== ''
     ? { mode: 'pinned', provider, model, ...base }
@@ -3497,6 +3674,10 @@ export function createConfigHandlers(engine: Engine, options: ConfigHandlerOptio
     // The opt-in is a strict boolean: a present non-boolean is rejected rather
     // than coerced or silently ignored.
     if (raw.recentCheckDiagnostics !== undefined && typeof raw.recentCheckDiagnostics !== 'boolean') {
+      return { ok: false, error: 'invalid-config' }
+    }
+    // The critical-only view filter is a strict boolean too.
+    if (raw.criticalOnly !== undefined && typeof raw.criticalOnly !== 'boolean') {
       return { ok: false, error: 'invalid-config' }
     }
     let fields

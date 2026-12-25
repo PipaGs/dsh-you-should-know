@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { LIMITS, createEngine, groundVerdict, normalizeConfig, parseVerdict } from '../lib/core.js'
+import { DEFAULT_CONFIG, LIMITS, createEngine, groundVerdict, normalizeConfig, parseVerdict } from '../lib/core.js'
 
 const CONFIGURED = normalizeConfig({ provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1 }).config
 
@@ -300,7 +300,7 @@ test('a valid high or critical reply becomes one session-scoped note', async () 
   assert.equal(outcome.status, 'noted')
   assert.equal(outcome.note.importance, 'critical')
   assert.deepEqual(engine.notes('s1'), [
-    { id: outcome.note.id, note: 'Rotate the key.', importance: 'critical', createdAt: 1700000000000, kind: 'unclassified' },
+    { id: outcome.note.id, note: 'Rotate the key.', importance: 'critical', createdAt: 1700000000000, kind: 'unclassified', provenance: { mode: 'balanced', kind: 'unclassified', instructionsApplied: false, customPromptApplied: false } },
   ])
 })
 
@@ -587,7 +587,7 @@ test('the per-session note budget stops further reviews', async () => {
   for (let index = 0; index < LIMITS.maxNotesPerSession + 5; index += 1) {
     script.push(`{"note":"unique ${index}","importance":"high"}`)
   }
-  const { engine, llm } = engineWith(script)
+  const { engine, llm } = engineWith(script, { maxReviewerCallsPerHour: LIMITS.maxReviewerCallsPerHour.max })
   const session = sessionWith('s1', [{ turn: 1, answer: 'one' }])
   let status = ''
   for (let turn = 1; turn <= LIMITS.maxNotesPerSession + 5; turn += 1) {
@@ -646,6 +646,189 @@ test('resolve rejects an unknown action and leaves the note active', async () =>
   assert.equal(engine.notes('s1')[0].resolved, undefined, 'the active view stays unresolved')
 })
 
+test('auto_closed closes a note whose exact source path is touched on the next turn', async () => {
+  const { engine } = engineWith(['{"note":"Guard the write.","importance":"high","source":{"path":"src/touched.js"}}'])
+  const session = sessionWith('s1', [{ turn: 1, answer: 'The fix is in src/touched.js, done.' }])
+  assert.equal((await observeAndSettle(engine, session)).status, 'noted')
+  const id = engine.notes('s1')[0].id
+  const before = engine.historyCount('s1')
+  session.events.push(
+    userEvent(90, 'q2'),
+    assistantEvent(91, 2, 'two'),
+    { type: 'tool/call', seq: 92, data: { turn: 2, step: 1, callId: 'c2', name: 'edit' } },
+    { type: 'tool/result', seq: 93, data: { turn: 2, step: 1, message: { role: 'tool', toolCallId: 'c2', content: [{ type: 'text', text: 'RAW' }], isError: false }, meta: { path: 'src/touched.js' } } },
+    turnEnd(94, 2),
+  )
+  session.lastEvent = session.events[session.events.length - 1]
+  await observeAndSettle(engine, session)
+  const entry = engine.history('s1').find((n) => n.id === id)
+  assert.equal(entry.resolved, true)
+  assert.equal(entry.resolution, 'auto_closed')
+  assert.equal(entry.resolvedAt, 1700000000000)
+  assert.equal(engine.historyCount('s1'), before, 'no budget slot is freed')
+  assert.equal(engine.status('s1').session.noteCount, 0)
+})
+
+test('auto_closed never closes a different-path or pathless note, nor a note delivered on the same turn', async () => {
+  // A note with a different source path stays active when another path is touched.
+  const different = engineWith(['{"note":"Guard the other write.","importance":"high","source":{"path":"src/other.js"}}'])
+  const differentSession = sessionWith('s1', [{ turn: 1, answer: 'The fix is in src/other.js, done.' }])
+  assert.equal((await observeAndSettle(different.engine, differentSession)).status, 'noted')
+  differentSession.events.push(
+    userEvent(90, 'q2'),
+    assistantEvent(91, 2, 'two'),
+    { type: 'tool/result', seq: 93, data: { turn: 2, step: 1, message: { role: 'tool', toolCallId: 'c2', content: [{ type: 'text', text: 'RAW' }], isError: false }, meta: { path: 'src/touched.js' } } },
+    turnEnd(94, 2),
+  )
+  differentSession.lastEvent = differentSession.events[differentSession.events.length - 1]
+  await observeAndSettle(different.engine, differentSession)
+  assert.equal(different.engine.notes('s1').length, 1, 'a different path does not close the note')
+  assert.equal(different.engine.history('s1')[0].resolved, false)
+
+  // A note without a source path stays active.
+  const pathless = engineWith(['{"note":"No source here.","importance":"high"}'])
+  const pathlessSession = sessionWith('s2', [{ turn: 1, answer: 'work' }])
+  assert.equal((await observeAndSettle(pathless.engine, pathlessSession)).status, 'noted')
+  pathlessSession.events.push(
+    userEvent(90, 'q2'),
+    assistantEvent(91, 2, 'two'),
+    { type: 'tool/result', seq: 93, data: { turn: 2, step: 1, message: { role: 'tool', toolCallId: 'c2', content: [{ type: 'text', text: 'RAW' }], isError: false }, meta: { path: 'src/touched.js' } } },
+    turnEnd(94, 2),
+  )
+  pathlessSession.lastEvent = pathlessSession.events[pathlessSession.events.length - 1]
+  await observeAndSettle(pathless.engine, pathlessSession)
+  assert.equal(pathless.engine.notes('s2').length, 1, 'a pathless note does not close')
+  assert.equal(pathless.engine.history('s2')[0].resolved, false)
+
+  // A path match is exact and case-sensitive.
+  const cased = engineWith(['{"note":"Guard the cased write.","importance":"high","source":{"path":"Src/Touched.js"}}'])
+  const casedSession = sessionWith('s3', [{ turn: 1, answer: 'The fix is in Src/Touched.js, done.' }])
+  assert.equal((await observeAndSettle(cased.engine, casedSession)).status, 'noted')
+  casedSession.events.push(
+    userEvent(90, 'q2'),
+    assistantEvent(91, 2, 'two'),
+    { type: 'tool/result', seq: 93, data: { turn: 2, step: 1, message: { role: 'tool', toolCallId: 'c2', content: [{ type: 'text', text: 'RAW' }], isError: false }, meta: { path: 'src/touched.js' } } },
+    turnEnd(94, 2),
+  )
+  casedSession.lastEvent = casedSession.events[casedSession.events.length - 1]
+  await observeAndSettle(cased.engine, casedSession)
+  assert.equal(cased.engine.notes('s3').length, 1, 'the path compare is case-sensitive')
+  assert.equal(cased.engine.history('s3')[0].resolved, false)
+
+  // A note delivered on the touching turn is not yet stored and cannot close itself.
+  const sameTurn = engineWith(['{"note":"Same turn.","importance":"high","source":{"path":"src/touched.js"}}'])
+  const touching = episodeSession('s4', { answer: 'The fix is in src/touched.js, done.', metaPath: 'src/touched.js' })
+  assert.equal((await observeAndSettle(sameTurn.engine, touching)).status, 'noted')
+  assert.equal(sameTurn.engine.notes('s4').length, 1, 'a same-turn delivery stays active')
+  assert.equal(sameTurn.engine.history('s4')[0].resolved, false)
+  assert.equal(sameTurn.engine.history('s4')[0].resolution, undefined)
+})
+
+test('a dismissal within 30s of delivery grows the quiet streak and extends cooldown', async () => {
+  let clock = 1700000000000
+  const engine = createEngine({
+    config: CONFIGURED,
+    getLlm: () => fakeLlm(['{"note":"N","importance":"high"}']),
+    now: () => clock,
+  })
+  await observeAndSettle(engine, sessionWith('s1', [{ turn: 1, answer: 'work' }]))
+  const id = engine.notes('s1')[0].id
+  clock += 30000
+  assert.equal(engine.resolve('s1', id, 'dismissed'), true)
+  assert.equal(engine.status('s1').session.quietStreak, 1)
+})
+
+test('a dismissal later than 30s leaves the quiet streak unchanged', async () => {
+  let clock = 1700000000000
+  const engine = createEngine({
+    config: CONFIGURED,
+    getLlm: () => fakeLlm(['{"note":"N","importance":"high"}']),
+    now: () => clock,
+  })
+  await observeAndSettle(engine, sessionWith('s1', [{ turn: 1, answer: 'work' }]))
+  const id = engine.notes('s1')[0].id
+  clock += 30001
+  engine.resolve('s1', id, 'dismissed')
+  assert.equal(engine.status('s1').session.quietStreak, 0)
+})
+
+test('a reason annotation records once and never re-resolves an already-dismissed note', async () => {
+  const { engine } = engineWith(['{"note":"N","importance":"high"}'])
+  await observeAndSettle(engine, sessionWith('s1', [{ turn: 1, answer: 'work' }]))
+  const id = engine.notes('s1')[0].id
+  engine.resolve('s1', id, 'dismissed')
+  assert.equal(engine.annotateDismissReason('s1', id, 'too_verbose'), true)
+  assert.equal(engine.annotateDismissReason('s1', id, 'too_verbose'), false)
+  assert.equal(engine.annotateDismissReason('s1', id, 'other'), false)
+  const entry = engine.history('s1')[0]
+  assert.equal(entry.resolution, 'dismissed')
+  assert.equal(entry.dismissReason, 'too_verbose')
+  assert.equal(engine.dismissReasonCount('too_verbose'), 1)
+})
+
+test('an unknown reason is ignored and never fails the dismissal', async () => {
+  const { engine } = engineWith(['{"note":"N","importance":"high"}'])
+  await observeAndSettle(engine, sessionWith('s1', [{ turn: 1, answer: 'work' }]))
+  const id = engine.notes('s1')[0].id
+  assert.equal(engine.annotateDismissReason('s1', id, 'already_known'), false)
+  assert.equal(engine.resolve('s1', id, 'dismissed'), true)
+})
+
+test('the reason counter reaches 3 across three dismissed notes', async () => {
+  const { engine } = engineWith(['{"note":"a","importance":"high"}', '{"note":"b","importance":"high"}', '{"note":"c","importance":"high"}'])
+  for (const name of ['s1', 's2', 's3']) {
+    await observeAndSettle(engine, sessionWith(name, [{ turn: 1, answer: 'work' }]))
+    const id = engine.notes(name)[0].id
+    engine.resolve(name, id, 'dismissed')
+    engine.annotateDismissReason(name, id, 'not_relevant')
+  }
+  assert.equal(engine.dismissReasonCount('not_relevant'), 3)
+})
+
+test('ruleProposal appears at threshold 3 for a non-other reason and respects declines and existing instructions', async () => {
+  const { engine } = engineWith(['{"note":"a","importance":"high"}', '{"note":"b","importance":"high"}', '{"note":"c","importance":"high"}'])
+  const targets = []
+  for (const name of ['s1', 's2', 's3']) {
+    await observeAndSettle(engine, sessionWith(name, [{ turn: 1, answer: 'work' }]))
+    targets.push([name, engine.notes(name)[0].id])
+  }
+  engine.resolve(targets[0][0], targets[0][1], 'dismissed')
+  engine.annotateDismissReason(targets[0][0], targets[0][1], 'not_relevant')
+  engine.resolve(targets[1][0], targets[1][1], 'dismissed')
+  engine.annotateDismissReason(targets[1][0], targets[1][1], 'not_relevant')
+  assert.equal(engine.ruleProposal(), null)
+  engine.resolve(targets[2][0], targets[2][1], 'dismissed')
+  engine.annotateDismissReason(targets[2][0], targets[2][1], 'not_relevant')
+  assert.deepEqual(engine.ruleProposal(), { reasonId: 'not_relevant', sentence: 'Skip findings that are not relevant to the current change.' })
+  assert.equal(engine.declineRuleProposal('not_relevant'), true)
+  assert.equal(engine.ruleProposal(), null)
+})
+
+test('other never proposes and a sentence already in additionalInstructions is not proposed', async () => {
+  const { engine } = engineWith([
+    '{"note":"a","importance":"high"}', '{"note":"b","importance":"high"}', '{"note":"c","importance":"high"}',
+    '{"note":"d","importance":"high"}', '{"note":"e","importance":"high"}', '{"note":"f","importance":"high"}',
+  ])
+  const otherTargets = []
+  for (const name of ['s1', 's2', 's3']) {
+    await observeAndSettle(engine, sessionWith(name, [{ turn: 1, answer: 'work' }]))
+    otherTargets.push([name, engine.notes(name)[0].id])
+  }
+  for (const [name, id] of otherTargets) { engine.resolve(name, id, 'dismissed'); engine.annotateDismissReason(name, id, 'other') }
+  assert.equal(engine.ruleProposal(), null)
+  // Fresh notes: the too_verbose count needs its own three first-time annotations.
+  const verboseTargets = []
+  for (const name of ['s4', 's5', 's6']) {
+    await observeAndSettle(engine, sessionWith(name, [{ turn: 1, answer: 'work' }]))
+    verboseTargets.push([name, engine.notes(name)[0].id])
+  }
+  for (const [name, id] of verboseTargets) { engine.resolve(name, id, 'dismissed'); engine.annotateDismissReason(name, id, 'too_verbose') }
+  const sentence = 'Keep each note to one or two short sentences; omit background detail.'
+  assert.deepEqual(engine.ruleProposal(), { reasonId: 'too_verbose', sentence })
+  engine.updateConfig({ additionalInstructions: sentence })
+  assert.equal(engine.ruleProposal(), null)
+})
+
 test('history includes active and resolved notes newest-first with lifecycle metadata', async () => {
   const { engine } = engineWith([
     '{"note":"first","importance":"high","source":{"path":"src/a.js","line":3}}',
@@ -684,7 +867,7 @@ test('history stays bounded by the per-session note budget', async () => {
   const total = LIMITS.maxNotesPerSession + extra
   const script = []
   for (let index = 0; index < total; index += 1) script.push('{"note":"unique ' + index + '","importance":"high"}')
-  const { engine } = engineWith(script)
+  const { engine } = engineWith(script, { maxReviewerCallsPerHour: LIMITS.maxReviewerCallsPerHour.max })
   const session = sessionWith('s1', [{ turn: 1, answer: 'a0' }])
   let outcome = await observeAndSettle(engine, session)
   for (let turn = 2; turn <= total; turn += 1) {
@@ -1601,4 +1784,166 @@ test('groundVerdict drops an unquoted consequence and an unusable message', () =
   assert.equal(groundVerdict({ note: 'N', importance: 'high', because: 'cache' }, undefined), null)
   // A note without a quotation does not depend on the message being readable.
   assert.equal(groundVerdict({ note: 'N', importance: 'high' }, '').note, 'N')
+})
+
+test('criticalOnly filters the active notes but never history or the unresolved count', async () => {
+  const { engine } = engineWith(['{"note":"H","importance":"high"}', '{"note":"C","importance":"critical"}'])
+  const session = sessionWith('s1', [{ turn: 1, answer: 'one' }])
+  await observeAndSettle(engine, session)
+  session.events.push(userEvent(90, 'q2'), assistantEvent(91, 2, 'two'), turnEnd(92, 2))
+  session.lastEvent = session.events[session.events.length - 1]
+  await observeAndSettle(engine, session)
+  engine.updateConfig({ criticalOnly: true })
+  const active = engine.notes('s1')
+  assert.equal(active.length, 1)
+  assert.equal(active[0].importance, 'critical')
+  assert.equal(engine.history('s1').length, 2)
+  assert.equal(engine.status('s1').session.noteCount, 2)
+  engine.updateConfig({ ...engine.config(), criticalOnly: false })
+  assert.equal(engine.notes('s1').length, 2)
+})
+
+test('fresh config uses the owner-confirmed defaults and a saved row keeps its stored values', () => {
+  assert.equal(DEFAULT_CONFIG.cooldownTurns, 5)
+  assert.equal(DEFAULT_CONFIG.maxReviewerCallsPerHour, 8)
+  assert.equal(DEFAULT_CONFIG.minDeltaChars, 1200)
+  const { config } = normalizeConfig({ cooldownTurns: 3, maxReviewerCallsPerHour: 12 })
+  assert.equal(config.cooldownTurns, 3)
+  assert.equal(config.maxReviewerCallsPerHour, 12)
+})
+
+test('a knew_it topic suppresses a reworded recurring note across a simulated restart', async () => {
+  const first = createEngine({
+    config: CONFIGURED,
+    getLlm: () => fakeLlm(['{"note":"The cache invalidation race corrupts reads","importance":"high"}']),
+    now: () => 1700000000000,
+  })
+  await observeAndSettle(first, sessionWith('s', [{ turn: 1, answer: 'work' }]))
+  const id = first.notes('s')[0].id
+  first.resolve('s', id, 'knew_it')
+  const blob = first.durableTopicMemory()
+  const second = createEngine({
+    config: CONFIGURED,
+    getLlm: () => fakeLlm(['{"note":"Cache invalidation race corrupts reads again","importance":"high"}']),
+    now: () => 1700000000000,
+    topicMemory: blob,
+  })
+  await observeAndSettle(second, sessionWith('s2', [{ turn: 1, answer: 'work' }]))
+  assert.equal(second.notes('s2').length, 0)
+})
+
+test('a knew_it note longer than 64 tokens is exact-only across restart and stores no truncated topic', async () => {
+  const tokens = Array.from({ length: 70 }, (_, index) => `word${index}`)
+  const longNote = tokens.join(' ')
+  const changedLongNote = [...tokens.slice(0, 69), 'different'].join(' ')
+  const shortNote = tokens.slice(0, 64).join(' ')
+  const first = createEngine({
+    config: CONFIGURED,
+    getLlm: () => fakeLlm([JSON.stringify({ note: longNote, importance: 'high' })]),
+    now: () => 1700000000000,
+  })
+  await observeAndSettle(first, sessionWith('s', [{ turn: 1, answer: 'work' }]))
+  const id = first.notes('s')[0].id
+  assert.equal(first.resolve('s', id, 'knew_it'), true)
+  const blob = first.durableTopicMemory()
+  assert.deepEqual(JSON.parse(blob).topics, [])
+
+  const second = createEngine({
+    config: CONFIGURED,
+    getLlm: () => fakeLlm([JSON.stringify({ note: longNote, importance: 'high' })]),
+    now: () => 1700000000000,
+    topicMemory: blob,
+  })
+  const exact = await observeAndSettle(second, sessionWith('s2', [{ turn: 1, answer: 'work' }]))
+  assert.equal(exact.status, 'duplicate')
+  assert.equal(second.notes('s2').length, 0)
+
+  const third = createEngine({
+    config: CONFIGURED,
+    getLlm: () => fakeLlm([JSON.stringify({ note: changedLongNote, importance: 'high' })]),
+    now: () => 1700000000000,
+    topicMemory: blob,
+  })
+  const changed = await observeAndSettle(third, sessionWith('s3', [{ turn: 1, answer: 'work' }]))
+  assert.equal(changed.status, 'noted')
+  assert.equal(third.notes('s3').length, 1)
+
+  const fourth = createEngine({
+    config: CONFIGURED,
+    getLlm: () => fakeLlm([JSON.stringify({ note: shortNote, importance: 'high' })]),
+    now: () => 1700000000000,
+    topicMemory: blob,
+  })
+  const shortOutcome = await observeAndSettle(fourth, sessionWith('s4', [{ turn: 1, answer: 'work' }]))
+  assert.equal(shortOutcome.status, 'noted')
+  assert.equal(fourth.notes('s4').length, 1)
+})
+
+test('an exact seen repeat is dropped after restart but a reworded merely-seen note passes', async () => {
+  const first = createEngine({
+    config: CONFIGURED,
+    getLlm: () => fakeLlm(['{"note":"Exact repeated finding text","importance":"high"}']),
+    now: () => 1700000000000,
+  })
+  await observeAndSettle(first, sessionWith('s', [{ turn: 1, answer: 'work' }]))
+  const blob = first.durableTopicMemory()
+  const second = createEngine({
+    config: CONFIGURED,
+    getLlm: () => fakeLlm(['{"note":"Exact repeated finding text","importance":"high"}']),
+    now: () => 1700000000000,
+    topicMemory: blob,
+  })
+  await observeAndSettle(second, sessionWith('s2', [{ turn: 1, answer: 'work' }]))
+  assert.equal(second.notes('s2').length, 0)
+  const third = createEngine({
+    config: CONFIGURED,
+    getLlm: () => fakeLlm(['{"note":"Reworded merely seen finding text","importance":"high"}']),
+    now: () => 1700000000000,
+    topicMemory: blob,
+  })
+  await observeAndSettle(third, sessionWith('s3', [{ turn: 1, answer: 'work' }]))
+  assert.equal(third.notes('s3').length, 1)
+})
+
+test('provenance is captured at delivery and never altered by a later config change', async () => {
+  const { engine, errors } = engineWith(['{"note":"N","importance":"high","kind":"defect"}'])
+  engine.updateConfig({ ...engine.config(), additionalInstructions: 'Be terse.', reviewerMode: 'strict' })
+  await observeAndSettle(engine, sessionWith('s1', [{ turn: 1, answer: 'work' }]))
+  const view = engine.notes('s1')[0]
+  assert.deepEqual(view.provenance, {
+    mode: 'strict',
+    kind: 'defect',
+    instructionsApplied: true,
+    customPromptApplied: false,
+  })
+  engine.updateConfig({ ...engine.config(), additionalInstructions: '', reviewerMode: 'relaxed' })
+  assert.deepEqual(engine.notes('s1')[0].provenance, view.provenance)
+  assert.deepEqual(engine.history('s1')[0].provenance, view.provenance)
+  assert.deepEqual(errors, [])
+})
+
+test('provenance records the effective session mode and trimmed prompt flags at delivery', async () => {
+  const { engine } = engineWith(['{"note":"N","importance":"high","action":"Fix it."}'])
+  engine.updateConfig({ ...engine.config(), reviewerMode: 'relaxed', additionalInstructions: '   ', customReviewerPrompt: 'Check races.' })
+  assert.equal(engine.setSessionMode('s1', 'paranoid').ok, true)
+  await observeAndSettle(engine, sessionWith('s1', [{ turn: 1, answer: 'work' }]))
+  assert.deepEqual(engine.notes('s1')[0].provenance, {
+    mode: 'paranoid',
+    kind: 'unclassified',
+    instructionsApplied: false,
+    customPromptApplied: false,
+  })
+})
+
+test('customPromptApplied is true for a custom-mode session with a nonblank saved prompt', async () => {
+  const { engine } = engineWith(['{"note":"N","importance":"high","kind":"defect"}'])
+  engine.updateConfig({ ...engine.config(), reviewerMode: 'relaxed', additionalInstructions: 'Be terse.', customReviewerPrompt: 'Check races.' })
+  assert.equal(engine.setSessionMode('s1', 'custom').ok, true)
+  await observeAndSettle(engine, sessionWith('s1', [{ turn: 1, answer: 'work' }]))
+  assert.deepEqual(engine.notes('s1')[0].provenance, {
+    mode: 'custom',
+    kind: 'defect',
+    instructionsApplied: true,
+    customPromptApplied: true,
+  })
 })
