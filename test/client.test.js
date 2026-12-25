@@ -44,7 +44,7 @@ async function loadBundle() {
 test('the browser bundle registers a lazy factory under the package name', async () => {
   const registrations = await loadBundle()
   assert.equal(registrations.length, 1)
-  assert.equal(registrations[0].id, 'dsh-you-should-know')
+  assert.equal(registrations[0].id, 'dsh-double-take')
   assert.equal(typeof registrations[0].factory, 'function')
 })
 
@@ -54,7 +54,7 @@ test('the client half declares its services and registers the composer-adjacent 
     assert.equal(specifier, 'react')
     return fakeReact()
   })
-  assert.equal(mod.name, 'dsh-you-should-know')
+  assert.equal(mod.name, 'dsh-double-take')
   assert.deepEqual(Array.from(mod.inject), ['slots', 'connection'])
 
   const registrationsSeen = []
@@ -83,7 +83,7 @@ test('the client half declares its services and registers the composer-adjacent 
   const dock = registrationsSeen.find((entry) => entry.spec.name === 'conversation.input.dock')
   assert.ok(dock, 'the composer-adjacent dock is registered')
   assert.equal(registrationsSeen[0].spec.name, 'conversation.input.dock')
-  assert.equal(registrationsSeen[0].spec.id, 'you-should-know')
+  assert.equal(registrationsSeen[0].spec.id, 'double-take')
   assert.equal(typeof registrationsSeen[0].component, 'function')
 
   // The dock's owner props are { session, input }, so the session id must come

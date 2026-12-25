@@ -9,7 +9,7 @@ import { Config, PLUGIN_VERSION } from '../lib/index.js'
 import { createConfigHandlers, createEngine, createUpdateHandlers, normalizeConfig } from '../lib/core.js'
 import { createUpdateChecker, normalizeUpdateState } from '../lib/update.js'
 
-const UPDATE_URL = 'http://127.0.0.1/api/dsh-you-should-know/update'
+const UPDATE_URL = 'http://127.0.0.1/api/dsh-double-take/update'
 
 /** One realistic git ls-remote --tags --refs stdout body. */
 function tagListing(...tags) {
@@ -69,7 +69,7 @@ test('GET update returns the bounded update status and writability', async () =>
     currentVersion: '0.3.8',
     latestVersion: '0.4.0',
     latestTag: 'v0.4.0',
-    installSpec: 'github:PipaGs/dsh-you-should-know#v0.4.0',
+    installSpec: 'github:PipaGs/dsh-double-take#v0.4.0',
     source: 'git-tags',
     updateAvailable: true,
     dismissed: false,
@@ -196,7 +196,7 @@ function engineWith(rawConfig = {}) {
 }
 
 function configPost(handlers, body) {
-  return handlers.config(new Request('http://127.0.0.1/api/dsh-you-should-know/config', {
+  return handlers.config(new Request('http://127.0.0.1/api/dsh-double-take/config', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -216,8 +216,8 @@ test('an automatic reviewer save preserves the live update state across the repl
   const handlers = createConfigHandlers(engineWith(), { settings, preserveFields: () => ({ ...PRESERVED }) })
   const response = await configPost(handlers, { mode: 'automatic', minDeltaChars: 3, cooldownTurns: 4, maxContextMessages: 6, maxTokens: 256 })
   assert.equal(response.status, 200)
-  assert.deepEqual(settings.replaces, [{
-    key: 'you-should-know',
+    assert.deepEqual(settings.replaces, [{
+    key: 'double-take',
     section: { minDeltaChars: 3, cooldownTurns: 4, maxContextMessages: 6, maxTokens: 256, ...PRESERVED },
   }])
 })
@@ -237,10 +237,10 @@ test('a pinned reviewer save carries the preserved fields into the live patch', 
 test('the config GET carries the bounded update status only when the host wires one', async () => {
   const status = { currentVersion: '0.3.8', latestTag: 'v0.4.0', updateAvailable: true }
   const wired = createConfigHandlers(engineWith(), { settings: settingsDouble(), updateStatus: () => ({ ...status }) })
-  const body = await (await wired.config(new Request('http://127.0.0.1/api/dsh-you-should-know/config', { method: 'GET' }))).json()
+  const body = await (await wired.config(new Request('http://127.0.0.1/api/dsh-double-take/config', { method: 'GET' }))).json()
   assert.deepEqual(body.update, status)
   const plain = createConfigHandlers(engineWith(), { settings: settingsDouble() })
-  const plainBody = await (await plain.config(new Request('http://127.0.0.1/api/dsh-you-should-know/config', { method: 'GET' }))).json()
+  const plainBody = await (await plain.config(new Request('http://127.0.0.1/api/dsh-double-take/config', { method: 'GET' }))).json()
   assert.equal('update' in plainBody, false)
 })
 
@@ -254,7 +254,7 @@ test('without a preserve hook the reviewer patch is unchanged', async () => {
 test('the exported plugin version mirrors package.json', async () => {
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(PLUGIN_VERSION, manifest.version)
-  assert.equal(manifest.version, '0.7.0')
+  assert.equal(manifest.version, '0.8.0')
 })
 
 test('the Config schema declares the update fields with conservative defaults', () => {

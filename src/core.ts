@@ -1,4 +1,4 @@
-// Core of dsh-you-should-know.
+// Core of dsh-double-take.
 //
 // This module is deliberately dependency-free: the plugin must load from a
 // plain "github:" install with no build step and no runtime imports. Every
@@ -3591,7 +3591,7 @@ export function createConfigHandlers(engine: Engine, options: ConfigHandlerOptio
   const {
     getLlm = () => undefined,
     settings,
-    rowId = 'you-should-know',
+    rowId = 'double-take',
     validationDeadlineMs = RUNTIME_LIMITS.deadlineMs,
     preserveFields = () => ({}),
     updateStatus,

@@ -52,7 +52,7 @@ function sessionWith(id, answer = 'work') {
 }
 
 function post(handler, body) {
-  return handler(new Request('http://127.0.0.1/api/dsh-you-should-know/test', {
+  return handler(new Request('http://127.0.0.1/api/dsh-double-take/test', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -136,7 +136,7 @@ test('the status route exposes only harmless adaptive counters and no finding te
   const h = harness([REVIEW])
   const note = await noted(h)
   await post(h.handlers.dismiss, { sessionId: 's1', noteId: note.id, action: 'knew_it' })
-  const response = await h.handlers.status(new Request('http://127.0.0.1/api/dsh-you-should-know/status?sessionId=s1', { method: 'GET' }))
+  const response = await h.handlers.status(new Request('http://127.0.0.1/api/dsh-double-take/status?sessionId=s1', { method: 'GET' }))
   const text = await response.text()
   assert.equal(text.includes('The cache never clears.'), false, 'no finding text in diagnostics')
   const body = JSON.parse(text)

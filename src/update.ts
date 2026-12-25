@@ -1,4 +1,4 @@
-// Update checking for dsh-you-should-know.
+// Update checking for dsh-double-take.
 //
 // This module is deliberately dependency-free: the plugin must load from a
 // plain "github:" install with no build step and no runtime imports. It owns the
@@ -20,7 +20,7 @@
 // approved plugin update API.
 
 /** The public repository whose Git tags are the update source. */
-export const UPDATE_REPO = 'PipaGs/dsh-you-should-know'
+export const UPDATE_REPO = 'PipaGs/dsh-double-take'
 
 /** The trusted https clone URL. A constant, never caller-supplied. */
 export const UPDATE_GIT_URL = 'https://github.com/' + UPDATE_REPO + '.git'

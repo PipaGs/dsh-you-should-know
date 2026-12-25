@@ -91,18 +91,18 @@ test('compareVersions orders equal, older, and newer versions', () => {
 })
 
 test('the discovery command is a fixed-shape trusted constant with no interpolation', () => {
-  assert.equal(UPDATE_REPO, 'PipaGs/dsh-you-should-know')
-  assert.equal(UPDATE_GIT_URL, 'https://github.com/PipaGs/dsh-you-should-know.git')
+  assert.equal(UPDATE_REPO, 'PipaGs/dsh-double-take')
+  assert.equal(UPDATE_GIT_URL, 'https://github.com/PipaGs/dsh-double-take.git')
   assert.equal(UPDATE_SOURCE, 'git-tags')
-  assert.equal(TAG_DISCOVERY_COMMAND, 'git ls-remote --tags --refs https://github.com/PipaGs/dsh-you-should-know.git')
+  assert.equal(TAG_DISCOVERY_COMMAND, 'git ls-remote --tags --refs https://github.com/PipaGs/dsh-double-take.git')
   assert.equal(TAG_DISCOVERY_COMMAND, 'git ls-remote --tags --refs ' + UPDATE_GIT_URL)
   assert.equal(
-    /^git ls-remote --tags --refs https:\/\/github\.com\/PipaGs\/dsh-you-should-know\.git$/.test(TAG_DISCOVERY_COMMAND),
+    /^git ls-remote --tags --refs https:\/\/github\.com\/PipaGs\/dsh-double-take\.git$/.test(TAG_DISCOVERY_COMMAND),
     true,
     'the command has one exact literal shape',
   )
   assert.deepEqual(TAG_DISCOVERY_ENV, { GIT_TERMINAL_PROMPT: '0' })
-  assert.equal(installSpec('v0.4.0'), 'github:PipaGs/dsh-you-should-know#v0.4.0')
+  assert.equal(installSpec('v0.4.0'), 'github:PipaGs/dsh-double-take#v0.4.0')
   assert.equal(installSpec('main'), '')
   assert.equal(installSpec('v0.4.0-rc.1'), '')
 })
@@ -295,7 +295,7 @@ test('a newer stable Git tag is selected as the update target', async () => {
   assert.equal(h.store.state.lastSeenLatestVersion, 'v0.4.1')
   const status = h.checker.status()
   assert.equal(status.source, 'git-tags')
-  assert.equal(status.installSpec, 'github:PipaGs/dsh-you-should-know#v0.4.1')
+  assert.equal(status.installSpec, 'github:PipaGs/dsh-double-take#v0.4.1')
 })
 
 test('an equal or older stable tag is not an available update', () => {
@@ -506,7 +506,7 @@ test('status reports the current version, the Git source, the latest tag, and th
   assert.equal(status.latestTag, 'v0.4.0')
   assert.equal(status.latestVersion, '0.4.0')
   assert.equal(status.source, 'git-tags')
-  assert.equal(status.installSpec, 'github:PipaGs/dsh-you-should-know#v0.4.0')
+  assert.equal(status.installSpec, 'github:PipaGs/dsh-double-take#v0.4.0')
   assert.equal(status.updateAvailable, true)
   assert.equal(status.dismissed, false)
   assert.equal(status.updateBehavior, 'ask-before-update')

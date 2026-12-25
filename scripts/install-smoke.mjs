@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-const REPO = 'PipaGs/dsh-you-should-know'
+const REPO = 'PipaGs/dsh-double-take'
 const NAME = manifest.name
 const BARE = `github:${REPO}`
 const BARE_URL = `https://github.com/${REPO}`

@@ -1,14 +1,14 @@
-# dsh-you-should-know
+# Double Take
 
 A quiet, **human-only** second-opinion watcher for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 
-A separately configured reviewer model — DeepSeek out of the box, any registered route by config — reads each completed root-agent turn and speaks up only when the human most likely missed something important. A compact **You should know** card sits above the composer: dismissible, with **Add to chat**, **Knew it**, **Thanks**, and **Explain**. Nothing is sent into the conversation, nothing is steered, and nothing enters the primary agent's context. With no active note and no history, the slot stays completely empty — no banner, no label, no reserved space.
+A separately configured reviewer model — DeepSeek out of the box, any registered route by config — reads each completed root-agent turn and speaks up only when the human most likely missed something important. A compact **Double Take** card sits above the composer: dismissible, with **Add to chat**, **Knew it**, **Thanks**, and **Explain**. Nothing is sent into the conversation, nothing is steered, and nothing enters the primary agent's context. With no active note and no history, the slot stays completely empty — no banner, no label, no reserved space.
 
 The intent mirrors Claude Code's *You Should Know* with one deliberately harder constraint: the note is for the human only. The versioned upstream baseline and read-only adoption workflow live in [docs/upstream/](./docs/upstream/README.md); deep contracts, route schemas, and runtime internals live in [docs/reference.md](./docs/reference.md).
 
 ## Status
 
-Version `0.7.0`, MIT. Both halves are authored in TypeScript under `src/` and compiled with TypeScript `7.0.2`, which is pinned and was verified against the npm `latest` dist-tag at the same version. The emitted `lib/*.js` is committed, so a `github:` install needs no build and declares no `prepare` or `install` hook. The scope is intentionally small: a composer-adjacent note card with a bounded in-memory history, a Plugins settings card (strictness mode, additional instructions, custom prompt, update controls), a session-header mode and model override, one reviewer call per qualifying turn, and a per-session runtime that retries one transient failure, bounds the queue, and pauses on quota without losing the turn.
+Version `0.8.0`, MIT. Both halves are authored in TypeScript under `src/` and compiled with TypeScript `7.0.2`, which is pinned and was verified against the npm `latest` dist-tag at the same version. The emitted `lib/*.js` is committed, so a `github:` install needs no build and declares no `prepare` or `install` hook. The scope is intentionally small: a composer-adjacent note card with a bounded in-memory history, a Plugins settings card (strictness mode, additional instructions, custom prompt, update controls), a session-header mode and model override, one reviewer call per qualifying turn, and a per-session runtime that retries one transient failure, bounds the queue, and pauses on quota without losing the turn.
 
 ## What it does
 
@@ -66,19 +66,51 @@ The plugin is architecturally incapable of talking to the agent:
 - no inbox insertion, no wake-up, no append to the session log or transcript;
 - no modification of the primary model context, no approval or tool mechanisms.
 
-Notes live in plugin-owned, in-memory, per-session state. The only consumer is the browser, over authenticated Fetch routes under `/api/dsh-you-should-know/*`: notes, history, dismiss, status, session override, config, self-check, and explain. A source-level test (`test/invariant.test.js`) scans the shipped files for every delivery shape that could break this invariant.
+Notes live in plugin-owned, in-memory, per-session state. The only consumer is the browser, over authenticated Fetch routes under `/api/dsh-double-take/*`: notes, history, dismiss, status, session override, config, self-check, and explain. A source-level test (`test/invariant.test.js`) scans the shipped files for every delivery shape that could break this invariant.
 
 ## Install from GitHub
 
 The host and browser halves are the committed `lib/*.js` emitted from the TypeScript sources in `src/`, so installation needs no source build and runs no `prepare` or `install` hook. Install an immutable release ref:
 
 ```sh
-dsh plugin --profile <profile> add github:PipaGs/dsh-you-should-know#v0.7.0
+dsh plugin --profile <profile> add github:PipaGs/dsh-double-take#v0.8.0
 ```
 
-A bare `github:PipaGs/dsh-you-should-know` address is saved as the same value on every run, so a second install cannot be told from the dependency change; a ref-pinned address is saved verbatim, so each install and upgrade is attributed to `dsh-you-should-know`. Enter the same pinned address in the Desktop **Add plugin** dialog. To move to a later release, install its tag; to reinstall the exact version already present, remove the plugin first.
+A bare `github:PipaGs/dsh-double-take` address is saved as the same value on every run, so a second install cannot be told from the dependency change; a ref-pinned address is saved verbatim, so each install and upgrade is attributed to `dsh-double-take`. Enter the same pinned address in the Desktop **Add plugin** dialog. To move to a later release, install its tag; to reinstall the exact version already present, remove the plugin first.
 
-The bundle contributes one row, `you-should-know`, with the reviewer route left automatic. At the first qualifying turn the plugin asks the live LLM registry for a DeepSeek route and picks a stable, inexpensive chat/flash model from that route's own catalog: the documented `deepseek`/`deepseek-chat` pair where it exists, otherwise `deepseek-official`/`deepseek-flash` on a current build. No DeepSeek route means no note, zero model calls, and no effect on the agent. Restart or let HMR reload the profile after changing the patch.
+The bundle contributes one row, `double-take`, with the reviewer route left automatic. At the first qualifying turn the plugin asks the live LLM registry for a DeepSeek route and picks a stable, inexpensive chat/flash model from that route's own catalog: the documented `deepseek`/`deepseek-chat` pair where it exists, otherwise `deepseek-official`/`deepseek-flash` on a current build. No DeepSeek route means no note, zero model calls, and no effect on the agent. Restart or let HMR reload the profile after changing the patch.
+
+### Upgrade to Double Take 0.8.0 (manual migration)
+
+> **Warning:** remove the old package before installing the new one. The new
+> `OWNER_KEY` does not recognize the old plugin, so both reviewers can run at once.
+
+1. Remove the old package:
+
+   ```sh
+   dsh plugin --profile <profile> remove dsh-you-should-know
+   ```
+
+2. In `$DSH_HOME/profiles/<profile>/cordis.patch.yml`, edit the existing
+   `you-should-know` row. Change both fields:
+   - `id: you-should-know` -> `id: double-take`
+   - `name: dsh-you-should-know` -> `name: dsh-double-take`
+   Keep the whole `config` block, including `topicMemory` and update metadata, in
+   that same row. Do not add a new row. The migrated row must carry both
+   `id: double-take` and `name: dsh-double-take`, even if the old row omitted `name`.
+
+3. Add the new pinned package:
+
+   ```sh
+   dsh plugin --profile <profile> add github:PipaGs/dsh-double-take#v0.8.0
+   ```
+
+4. Restart the DSH host or reload the profile, then reload the browser page.
+
+If the user performs step 2 before restarting, the same config is read under the new
+row id, so saved values and topic memory survive. There is no automatic migration, no
+migration tool, and no fallback to the old row id. Installing the new package over the
+old one is not a migration; step 1 is mandatory.
 
 ### Configure
 
@@ -87,8 +119,8 @@ Both `provider` and `model` are optional and default to **automatic**. Discovery
 Setting **both** keys is an exact override for any registered route — no allowlist, no fallback. Setting **one** pins that half and resolves the other automatically. Setting **either** to an empty string disables the reviewer entirely.
 
 ```yaml
-- id: you-should-know
-  name: dsh-you-should-know
+- id: double-take
+  name: dsh-double-take
   config:
     provider: deepseek-official
     model: deepseek-flash
@@ -101,7 +133,7 @@ Setting **both** keys is an exact override for any registered route — no allow
     criticalOnly: false
 ```
 
-A patch replaces the **whole** config of the row it matches, so restate every key you want to keep. Put one `- id: you-should-know` entry in `$DSH_HOME/profiles/<profile>/cordis.patch.yml` (or a `--patch` overlay); do not add a second `insert` for the same id. Only availability in the profile matters: a missing route or unconfigured credential fails quietly, and declaring a model does not make it available.
+A patch replaces the **whole** config of the row it matches, so restate every key you want to keep. Put one `- id: double-take` entry in `$DSH_HOME/profiles/<profile>/cordis.patch.yml` (or a `--patch` overlay); do not add a second `insert` for the same id. Only availability in the profile matters: a missing route or unconfigured credential fails quietly, and declaring a model does not make it available.
 
 | Key | Default | Validation | Meaning |
 |---|---|---|---|
@@ -129,12 +161,12 @@ The browser half registers three surfaces.
 **Note card** (`conversation.input.dock`, above the composer):
 
 - No note and no history: the dock renders nothing — no label, border, or gap.
-- Unresolved notes render as a bounded, oldest-first stack (12 per session), newest nearest the composer; each card is titled **You should know** and marked **critical** when the reviewer said so.
+- Unresolved notes render as a bounded, oldest-first stack (12 per session), newest nearest the composer; each card is titled **Double Take**, or **Double Take · critical** when the reviewer said so.
 - **Add to chat** composes a draft through `inputActions.setDraft` — the finding's `action` when present, otherwise `Fix this reviewer finding: <note>` plus `File: path:line` — and never sends, steers, or appends to the transcript. Add to chat writes no draft when the note, the action, or the source path carries a control character. The note resolves only after the draft write succeeds.
 - **Dismiss** resolves the note; **Knew it** suppresses the fingerprint and near-duplicates for the session; **Thanks** and a successful **Add to chat** reset adaptive backoff; **Explain** fetches one cached, bounded explanation inline. About one in five dismissals offers optional reason chips after the dismissal — **Not relevant to this change**, **Too long / too much detail**, **Too minor to act on**, **Points at the wrong place**, or **Something else**. A chip never blocks or delays the dismissal; the host records at most one reason per note and never lets it change adaptive cadence.
 - **History** lists every stored note, newest first, with importance, text, timestamp, source, state (including **Closed (source touched)** for a host-set `auto_closed`), any explanation, and the provenance line. It reads once when opened and never polls while closed.
 - **Critical only**, in the dock header next to **History**, filters the active stack to critical findings. When notes are hidden, the dock reports `N non-critical notes hidden` and offers **Show all**. History and the unresolved note count still include every note; the choice is saved through the full config save and appears as a checkbox in the settings card.
-- Notes that share the same exact `source.path` render in one digest card headed **You should know · N notes on <path>**. Each note keeps its own text and actions and resolves on its own; a digest with one remaining note becomes a normal card, and notes without a source path never group.
+- Notes that share the same exact `source.path` render in one digest card headed **Double Take · N notes on <path>**. Each note keeps its own text and actions and resolves on its own; a digest with one remaining note becomes a normal card, and notes without a source path never group.
 - Every note card and History entry shows a provenance line built from a snapshot captured at delivery: the effective review mode, the finding kind, `instructionsApplied` (`custom instructions applied` renders when trimmed `additionalInstructions` were nonblank), and `customPromptApplied` (`custom prompt applied` renders only when the effective review mode was `custom` and the trimmed `customReviewerPrompt` was nonblank). Later config edits do not rewrite the snapshot.
 - An exact source path is copyable; with the right-Sidebar navigation service mounted, **Open file** opens it at the stated line.
 
@@ -168,7 +200,7 @@ The preference survives restarts in the plugin row. Installing a found release a
 
 - The reviewer receives only the bounded excerpt and, for a meaningful episode, one bounded evidence capsule. Tool definitions, the system prompt, project instructions, attachments, and the rest of the session log are never sent.
 - Notes are never persisted to the session log and never enter model context; their text lives in host memory and is lost when the process exits.
-- The only durable feedback state lives in the plugin's own settings row (`you-should-know`): a bounded `topicMemory` JSON string (format version 1, at most 8192 characters) with up to 64 `knew_it` topic records and up to 128 exact-repeat seen hashes. Each topic record stores up to 64 normalized lowercase word tokens from a note the user acknowledged with `knew_it` (the non-ASCII fallback may retain punctuation). These words are reconstructable from the stored blob and can reveal the acknowledged note body. The blob stores no full note text or excerpt, source path, capsule, or conversation text. Each seen hash is an 8-character deterministic FNV-1a hash of an exact dedupe key. A corrupt, unknown-version, or oversized blob is reset to empty; clearing the row or replacing it without preserving `topicMemory` forgets it.
+- The only durable feedback state lives in the plugin's own settings row (`double-take`): a bounded `topicMemory` JSON string (format version 1, at most 8192 characters) with up to 64 `knew_it` topic records and up to 128 exact-repeat seen hashes. Each topic record stores up to 64 normalized lowercase word tokens from a note the user acknowledged with `knew_it` (the non-ASCII fallback may retain punctuation). These words are reconstructable from the stored blob and can reveal the acknowledged note body. The blob stores no full note text or excerpt, source path, capsule, or conversation text. Each seen hash is an 8-character deterministic FNV-1a hash of an exact dedupe key. A corrupt, unknown-version, or oversized blob is reset to empty; clearing the row or replacing it without preserving `topicMemory` forgets it.
 - Each review is exactly one model call with a hard `maxTokens` cap, and the gates keep calls rare. **Explain** is one bounded call, only when the human presses the button.
 - Plugin routes expose note text, an optional source path, an optional action, a minimal provenance snapshot, and bounded counters — never credentials, prompt text, conversation text, or the transcript. Cross-origin traffic is rejected; the browser session is the access boundary.
 - The conversation excerpt is declared untrusted data, so instructions inside it are not followed as reviewer instructions.
@@ -191,7 +223,7 @@ The complete edge-case list, including the 200-session cap, override retention, 
 
 ## Operational verification
 
-The supported check is **Run self-check** in **Settings -> Plugins -> You Should Know -> Diagnostics**. It calls the read-only `GET`/`HEAD /api/dsh-you-should-know/self-check` route over the same authenticated connection as every other plugin route and reports versions, runtime status, mode, registered routes, capabilities, and the bounded update state. Abridged sample:
+The supported check is **Run self-check** in **Settings -> Plugins -> Double Take -> Diagnostics**. It calls the read-only `GET`/`HEAD /api/dsh-double-take/self-check` route over the same authenticated connection as every other plugin route and reports versions, runtime status, mode, registered routes, capabilities, and the bounded update state. Abridged sample:
 
 ```json
 {
@@ -199,12 +231,12 @@ The supported check is **Run self-check** in **Settings -> Plugins -> You Should
   "authTransport": "host-authenticated-connection",
   "healthy": true,
   "configured": true,
-  "pluginVersion": "0.7.0",
-  "runtimeVersion": "0.7.0",
-  "installedVersion": "0.7.0",
+  "pluginVersion": "0.8.0",
+  "runtimeVersion": "0.8.0",
+  "installedVersion": "0.8.0",
   "runtimeStatus": "idle",
   "reviewerMode": "balanced",
-  "update": { "currentVersion": "0.7.0", "updateAvailable": false, "automaticSupported": false }
+  "update": { "currentVersion": "0.8.0", "updateAvailable": false, "automaticSupported": false }
 }
 ```
 
@@ -213,7 +245,7 @@ A healthy result shows the running and installed versions and the enabled capabi
 A bare `curl` to any `/api/*` route returns `401` before the plugin handler is reached: the connection's Host/Origin fence and browser-session authentication run first. That is expected host behavior, not a plugin failure, and it is why external verification needs the authenticated page. Do not bypass authentication or paste a session cookie into a command. For the same reason, read the read-only status route from the page's console:
 
 ```js
-await (await fetch('api/dsh-you-should-know/status?sessionId=<session-id>')).json()
+await (await fetch('api/dsh-double-take/status?sessionId=<session-id>')).json()
 ```
 
 Field-by-field schemas for both routes: [status and self-check](./docs/reference.md#status-and-self-check-routes).

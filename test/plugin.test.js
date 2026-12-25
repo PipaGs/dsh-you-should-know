@@ -112,7 +112,7 @@ function settle() {
 }
 
 test('the plugin exports the package name', () => {
-  assert.equal(name, 'dsh-you-should-know')
+  assert.equal(name, 'dsh-double-take')
 })
 
 test('an explicitly blank provider or model registers nothing at all', () => {
@@ -340,41 +340,41 @@ test('the plugin registers its browser routes on the connection Fetch carrier', 
   harness.runInjections()
 
   assert.deepEqual(harness.fetchRoutes.map((route) => route.path).sort(), [
-    '/api/dsh-you-should-know/config',
-    '/api/dsh-you-should-know/dismiss',
-    '/api/dsh-you-should-know/explain',
-    '/api/dsh-you-should-know/history',
-    '/api/dsh-you-should-know/notes',
-    '/api/dsh-you-should-know/self-check',
-    '/api/dsh-you-should-know/session',
-    '/api/dsh-you-should-know/status',
-    '/api/dsh-you-should-know/update',
+    '/api/dsh-double-take/config',
+    '/api/dsh-double-take/dismiss',
+    '/api/dsh-double-take/explain',
+    '/api/dsh-double-take/history',
+    '/api/dsh-double-take/notes',
+    '/api/dsh-double-take/self-check',
+    '/api/dsh-double-take/session',
+    '/api/dsh-double-take/status',
+    '/api/dsh-double-take/update',
   ])
 
-  const notes = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/notes')
+  const notes = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/notes')
   assert.deepEqual(notes.methods, ['GET', 'HEAD'])
   assert.equal(notes.requestBody, 'buffered')
   assert.equal(typeof notes.fetch, 'function')
 
-  const history = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/history')
+  const history = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/history')
   assert.deepEqual(history.methods, ['GET', 'HEAD'])
   assert.equal(history.requestBody, 'buffered')
   assert.equal(typeof history.fetch, 'function')
 
-  const dismiss = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/dismiss')
+  const dismiss = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/dismiss')
   assert.deepEqual(dismiss.methods, ['POST'])
   assert.equal(dismiss.requestBody, 'streaming', 'the handler enforces the plugin body bound itself')
 
-  const status = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/status')
+  const status = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/status')
   assert.deepEqual(status.methods, ['GET', 'HEAD'])
   assert.equal(status.requestBody, 'buffered')
 
-  const explain = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/explain')
+  const explain = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/explain')
   assert.deepEqual(explain.methods, ['POST'])
   assert.equal(explain.requestBody, 'buffered')
   assert.equal(typeof explain.fetch, 'function')
 
-  const selfCheck = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/self-check')
+  const selfCheck = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/self-check')
   assert.deepEqual(selfCheck.methods, ['GET', 'HEAD'])
   assert.equal(selfCheck.requestBody, 'buffered')
   assert.equal(typeof selfCheck.fetch, 'function')
@@ -387,18 +387,18 @@ test('the authenticated self-check route reports only the bounded running plugin
   apply(harness.ctx, { provider: 'p', model: 'm' })
   harness.runInjections()
 
-  const route = harness.fetchRoutes.find((candidate) => candidate.path === '/api/dsh-you-should-know/self-check')
+  const route = harness.fetchRoutes.find((candidate) => candidate.path === '/api/dsh-double-take/self-check')
   assert.notEqual(route, undefined)
 
-  const response = await route.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/self-check', { method: 'GET' }))
+  const response = await route.fetch(new Request('http://127.0.0.1/api/dsh-double-take/self-check', { method: 'GET' }))
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('cache-control'), 'no-store')
   const body = await response.json()
   assert.equal(body.ok, true)
   assert.equal(body.authTransport, 'host-authenticated-connection')
-  assert.equal(body.pluginVersion, '0.7.0')
-  assert.equal(body.runtimeVersion, '0.7.0')
-  assert.equal(body.installedVersion, '0.7.0')
+  assert.equal(body.pluginVersion, '0.8.0')
+  assert.equal(body.runtimeVersion, '0.8.0')
+  assert.equal(body.installedVersion, '0.8.0')
   assert.equal(body.runtimeStatus, 'idle')
   assert.equal(body.reviewerMode, 'balanced')
   assert.equal(body.healthy, true)
@@ -435,14 +435,14 @@ test('the authenticated self-check route reports only the bounded running plugin
   assert.equal(body.update.automaticSupported, false)
   assert.equal(typeof body.update.installSpec, 'string')
   if (body.update.installSpec !== '') {
-    assert.match(body.update.installSpec, /^github:PipaGs\/dsh-you-should-know#v\d+\.\d+\.\d+$/)
+    assert.match(body.update.installSpec, /^github:PipaGs\/dsh-double-take#v\d+\.\d+\.\d+$/)
   }
 
-  const head = await route.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/self-check', { method: 'HEAD' }))
+  const head = await route.fetch(new Request('http://127.0.0.1/api/dsh-double-take/self-check', { method: 'HEAD' }))
   assert.equal(head.status, 200)
   assert.equal(await head.text(), '')
 
-  const post = await route.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/self-check', { method: 'POST', body: '{}' }))
+  const post = await route.fetch(new Request('http://127.0.0.1/api/dsh-double-take/self-check', { method: 'POST', body: '{}' }))
   assert.equal(post.status, 405)
   harness.disposeAll()
 })
@@ -479,7 +479,7 @@ test('every declared Fetch route crosses the connection bridge for each of its m
   }
 
   // A buffered POST keeps its body readable by the plugin's stream reader.
-  const session = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/session')
+  const session = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/session')
   const buffered = bridgeRequest(session, 'POST', JSON.stringify({ action: 'status' }))
   assert.equal(await buffered.text(), JSON.stringify({ action: 'status' }))
   const response = await session.fetch(bridgeRequest(session, 'POST', JSON.stringify({ action: 'resume', sessionId: 's-bridge' })))
@@ -498,8 +498,8 @@ test('a configured plugin observes a turn, serves the note, and dismisses it ove
   listener(session, session.lastEvent)
   await settle()
 
-  const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/notes')
-  const listResponse = await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=s1', { method: 'GET' }))
+  const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/notes')
+  const listResponse = await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/notes?sessionId=s1', { method: 'GET' }))
   assert.equal(listResponse.headers.get('cache-control'), 'no-store')
   const listed = await listResponse.json()
   assert.equal(listed.ok, true)
@@ -508,15 +508,15 @@ test('a configured plugin observes a turn, serves the note, and dismisses it ove
   assert.equal(listed.notes[0].kind, 'unclassified', 'a reply without a class exposes unclassified')
   assert.equal(listed.historyCount, 1, 'the notes payload also carries the bounded history count')
 
-  const dismissRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/dismiss')
-  const dismissResponse = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+  const dismissRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/dismiss')
+  const dismissResponse = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ sessionId: 's1', noteId: listed.notes[0].id }),
   }))
   assert.deepEqual(await dismissResponse.json(), { ok: true, dismissed: true })
 
-  const afterResponse = await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=s1', { method: 'GET' }))
+  const afterResponse = await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/notes?sessionId=s1', { method: 'GET' }))
   assert.deepEqual((await afterResponse.json()).notes, [])
   harness.disposeAll()
 })
@@ -532,13 +532,13 @@ test('the notes and history routes expose the stored kind and quoted basis', asy
   listener(session, session.lastEvent)
   await settle()
 
-  const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/notes')
-  const historyRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/history')
-  const listed = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=s1', { method: 'GET' }))).json()
+  const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/notes')
+  const historyRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/history')
+  const listed = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/notes?sessionId=s1', { method: 'GET' }))).json()
   assert.equal(listed.notes[0].kind, 'tradeoff')
   assert.equal(listed.notes[0].because, 'use the cache')
 
-  const history = await (await historyRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/history?sessionId=s1', { method: 'GET' }))).json()
+  const history = await (await historyRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/history?sessionId=s1', { method: 'GET' }))).json()
   assert.equal(history.history[0].kind, 'tradeoff')
   assert.equal(history.history[0].because, 'use the cache')
   harness.disposeAll()
@@ -556,25 +556,25 @@ test('the Fetch resolve route records an exact action and history keeps the note
   listener(session, session.lastEvent)
   await settle()
 
-  const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/notes')
-  const historyRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/history')
-  const listed = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=s1', { method: 'GET' }))).json()
+  const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/notes')
+  const historyRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/history')
+  const listed = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/notes?sessionId=s1', { method: 'GET' }))).json()
   assert.equal(listed.historyCount, 1)
   const noteId = listed.notes[0].id
 
-  const resolveRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/dismiss')
-  const resolved = await resolveRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+  const resolveRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/dismiss')
+  const resolved = await resolveRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ sessionId: 's1', noteId, action: 'added_to_chat' }),
   }))
   assert.deepEqual(await resolved.json(), { ok: true, resolved: true, resolution: 'added_to_chat' })
 
-  const after = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=s1', { method: 'GET' }))).json()
+  const after = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/notes?sessionId=s1', { method: 'GET' }))).json()
   assert.deepEqual(after.notes, [], 'a resolved note leaves the active list')
   assert.equal(after.historyCount, 1)
 
-  const history = await (await historyRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/history?sessionId=s1', { method: 'GET' }))).json()
+  const history = await (await historyRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/history?sessionId=s1', { method: 'GET' }))).json()
   assert.equal(history.history.length, 1)
   assert.equal(history.history[0].id, noteId)
   assert.equal(history.history[0].resolved, true)
@@ -583,7 +583,7 @@ test('the Fetch resolve route records an exact action and history keeps the note
   assert.equal(history.history[0].kind, 'unclassified')
   assert.equal(typeof history.history[0].resolvedAt, 'number')
 
-  const invalid = await resolveRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+  const invalid = await resolveRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ sessionId: 's1', noteId, action: 'forgotten' }),
@@ -605,13 +605,13 @@ test('the dismiss route annotates an already-dismissed note with a reason', asyn
     listener(session, session.lastEvent)
     await settle()
 
-    const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/notes')
-    const historyRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/history')
-    const dismissRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/dismiss')
-    const listed = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=s1', { method: 'GET' }))).json()
+    const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/notes')
+    const historyRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/history')
+    const dismissRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/dismiss')
+    const listed = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/notes?sessionId=s1', { method: 'GET' }))).json()
     const noteId = listed.notes[0].id
 
-    const first = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+    const first = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ sessionId: 's1', noteId, action: 'dismissed' }),
@@ -619,7 +619,7 @@ test('the dismiss route annotates an already-dismissed note with a reason', asyn
     assert.equal(first.status, 200)
     assert.deepEqual(await first.json(), { ok: true, resolved: true, resolution: 'dismissed' })
 
-    const second = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+    const second = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ sessionId: 's1', noteId, action: 'dismissed', reason: 'too_verbose' }),
@@ -627,7 +627,7 @@ test('the dismiss route annotates an already-dismissed note with a reason', asyn
     assert.equal(second.status, 200)
     assert.deepEqual(await second.json(), { ok: true, resolved: false, resolution: 'dismissed' }, 'the payload stays backward compatible')
 
-    const history = await (await historyRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/history?sessionId=s1', { method: 'GET' }))).json()
+    const history = await (await historyRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/history?sessionId=s1', { method: 'GET' }))).json()
     assert.equal(history.history.length, 1)
     assert.equal(history.history[0].resolution, 'dismissed')
     assert.equal(history.history[0].dismissReason, 'too_verbose')
@@ -716,7 +716,7 @@ test('the Node-style notes handler carries a pending rule proposal', async () =>
   }
   const handlers = createRequestHandlers(engine)
   const response = nodeFakeResponse()
-  await handlers.notes({ method: 'GET', url: '/dsh-you-should-know/notes?sessionId=s1' }, response)
+  await handlers.notes({ method: 'GET', url: '/dsh-double-take/notes?sessionId=s1' }, response)
   assert.equal(response.status, 200)
   assert.deepEqual(JSON.parse(response.body).ruleProposal, proposal)
 })
@@ -733,10 +733,10 @@ test('the status route reports activity without exposing conversation or note te
   listener(session, session.lastEvent)
   await settle()
 
-  const statusRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/status')
+  const statusRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/status')
   assert.equal(typeof statusRoute?.fetch, 'function')
 
-  const response = await statusRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/status?sessionId=s-status', { method: 'GET' }))
+  const response = await statusRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/status?sessionId=s-status', { method: 'GET' }))
   const text = await response.text()
   const snapshot = JSON.parse(text)
   assert.equal(snapshot.ok, true)
@@ -748,11 +748,11 @@ test('the status route reports activity without exposing conversation or note te
   assert.equal(snapshot.session.noteCount, 1)
   assert.equal(text.includes(secret), false, 'diagnostics must not leak conversation or note text')
 
-  const head = await statusRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/status?sessionId=s-status', { method: 'HEAD' }))
+  const head = await statusRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/status?sessionId=s-status', { method: 'HEAD' }))
   assert.equal(head.status, 200)
   assert.equal(await head.text(), '')
 
-  const wrongMethod = await statusRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/status', { method: 'POST' }))
+  const wrongMethod = await statusRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/status', { method: 'POST' }))
   assert.equal(wrongMethod.status, 405)
   harness.disposeAll()
 })
@@ -769,7 +769,7 @@ test('a listener failure is contained instead of escaping into the host', async 
 // --- Phase 2: the session route, session/disposed, and process-global ownership ---
 
 function sessionRouteOf(harness) {
-  return harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/session')
+  return harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/session')
 }
 
 function listenerOf(harness, eventName) {
@@ -778,11 +778,11 @@ function listenerOf(harness, eventName) {
 }
 
 function sessionUrl(id) {
-  return `http://127.0.0.1/api/dsh-you-should-know/session?sessionId=${id}`
+  return `http://127.0.0.1/api/dsh-double-take/session?sessionId=${id}`
 }
 
 function postSession(action, body = {}) {
-  return new Request('http://127.0.0.1/api/dsh-you-should-know/session', {
+  return new Request('http://127.0.0.1/api/dsh-double-take/session', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ action, ...body }),
@@ -916,7 +916,7 @@ test('the session route bounds and rejects invalid POSTs without throwing', asyn
   assert.equal(oversized.status, 400)
   assert.deepEqual(await oversized.json(), { ok: false, error: 'invalid-body' })
 
-  const noBody = await route.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/session', { method: 'POST' }))
+  const noBody = await route.fetch(new Request('http://127.0.0.1/api/dsh-double-take/session', { method: 'POST' }))
   assert.equal(noBody.status, 400)
   assert.deepEqual(await noBody.json(), { ok: false, error: 'invalid-body' })
   harness.disposeAll()
@@ -929,18 +929,18 @@ test('the session route POST decline-rule-proposal suppresses a pending proposal
     apply(harness.ctx, { provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1 })
     harness.runInjections()
     const listener = listenerOf(harness, 'session/event')
-    const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/notes')
-    const dismissRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/dismiss')
+    const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/notes')
+    const dismissRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/dismiss')
     const sessionRoute = sessionRouteOf(harness)
-    const notesUrl = 'http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=s1'
+    const notesUrl = 'http://127.0.0.1/api/dsh-double-take/notes?sessionId=s1'
     const sentence = 'Skip findings that are not relevant to the current change.'
     for (const name of ['s1', 's2', 's3']) {
       const session = sessionWith(name, 1, 'done')
       listener(session, session.lastEvent)
       await settle()
-      const listed = await (await notesRoute.fetch(new Request(`http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=${name}`, { method: 'GET' }))).json()
+      const listed = await (await notesRoute.fetch(new Request(`http://127.0.0.1/api/dsh-double-take/notes?sessionId=${name}`, { method: 'GET' }))).json()
       const noteId = listed.notes[0].id
-      const dismissed = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+      const dismissed = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ sessionId: name, noteId, action: 'dismissed', reason: 'not_relevant' }),
@@ -982,12 +982,12 @@ test('session/disposed forgets the session notes and its override', async () => 
   listener(session, session.lastEvent)
   await settle()
 
-  const notesUrl = 'http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=s1'
-  const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/notes')
+  const notesUrl = 'http://127.0.0.1/api/dsh-double-take/notes?sessionId=s1'
+  const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/notes')
   assert.equal((await (await notesRoute.fetch(new Request(notesUrl, { method: 'GET' }))).json()).notes.length, 1)
 
-  const historyUrl = 'http://127.0.0.1/api/dsh-you-should-know/history?sessionId=s1'
-  const historyRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/history')
+  const historyUrl = 'http://127.0.0.1/api/dsh-double-take/history?sessionId=s1'
+  const historyRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/history')
   assert.equal((await (await historyRoute.fetch(new Request(historyUrl, { method: 'GET' }))).json()).history.length, 1)
 
   const disposedListener = listenerOf(harness, 'session/disposed')
@@ -1020,11 +1020,11 @@ test('the session route turns an unexpected engine failure into a bounded 500', 
   }
   const handlers = createFetchHandlers(engine)
 
-  const getResponse = await handlers.session(new Request('http://127.0.0.1/api/dsh-you-should-know/session?sessionId=s1', { method: 'GET' }))
+  const getResponse = await handlers.session(new Request('http://127.0.0.1/api/dsh-double-take/session?sessionId=s1', { method: 'GET' }))
   assert.equal(getResponse.status, 500)
   assert.deepEqual(await getResponse.json(), { ok: false, error: 'internal' })
 
-  const postResponse = await handlers.session(new Request('http://127.0.0.1/api/dsh-you-should-know/session', {
+  const postResponse = await handlers.session(new Request('http://127.0.0.1/api/dsh-double-take/session', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ action: 'resume', sessionId: 's1' }),
@@ -1041,6 +1041,8 @@ test('ownership is a process-global token across fresh module imports and releas
   const first = makeCtx({ llm: makeLlm([]) })
   firstModule.apply(first.ctx, { provider: 'p', model: 'm' })
   assert.equal(first.listeners.length, 3, 'the first fresh module owns the process-global slot')
+  assert.notEqual(globalThis[Symbol.for('dsh-double-take.reviewer-owner')], undefined, 'the new ownership symbol is claimed')
+  assert.equal(globalThis[Symbol.for('dsh-you-should-know.reviewer-owner')], undefined, 'the old ownership symbol is unused')
 
   const second = makeCtx({ llm: makeLlm([]) })
   secondModule.apply(second.ctx, { provider: 'p', model: 'm' })
@@ -1049,6 +1051,7 @@ test('ownership is a process-global token across fresh module imports and releas
 
   first.disposeAll()
   first.disposeAll()
+  assert.equal(globalThis[Symbol.for('dsh-double-take.reviewer-owner')], undefined, 'the released new symbol is cleared')
   const third = makeCtx({ llm: makeLlm([]) })
   secondModule.apply(third.ctx, { provider: 'p', model: 'm' })
   assert.equal(third.listeners.length, 3, 'the released token can be claimed again')
@@ -1064,7 +1067,7 @@ test('the plugin registers the config route on the connection Fetch carrier', ()
   apply(harness.ctx, { provider: 'p', model: 'm' })
   harness.runInjections()
 
-  const config = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/config')
+  const config = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/config')
   assert.notEqual(config, undefined)
   assert.deepEqual(config.methods, ['GET', 'HEAD', 'POST'])
   assert.equal(config.requestBody, 'buffered', 'GET/HEAD share the path, so the carrier must buffer')
@@ -1089,14 +1092,14 @@ test('the config route is writable and persists the row through the settings ser
   apply(harness.ctx, { minDeltaChars: 0, cooldownTurns: 1 })
   harness.runInjections()
 
-  const route = harness.fetchRoutes.find((candidate) => candidate.path === '/api/dsh-you-should-know/config')
-  const read = await route.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/config', { method: 'GET' }))
+  const route = harness.fetchRoutes.find((candidate) => candidate.path === '/api/dsh-double-take/config')
+  const read = await route.fetch(new Request('http://127.0.0.1/api/dsh-double-take/config', { method: 'GET' }))
   const body = await read.json()
   assert.equal(body.writable, true)
   assert.equal(body.config.mode, 'automatic')
   assert.deepEqual(body.catalog.providers.map((entry) => entry.id), ['deepseek-official'])
 
-  const saved = await route.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/config', {
+  const saved = await route.fetch(new Request('http://127.0.0.1/api/dsh-double-take/config', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ mode: 'pinned', provider: 'deepseek-official', model: 'deepseek-flash' }),
@@ -1106,7 +1109,7 @@ test('the config route is writable and persists the row through the settings ser
   assert.equal(savedBody.config.mode, 'pinned')
   assert.equal(savedBody.config.provider, 'deepseek-official')
   assert.deepEqual(updates, [{
-    key: 'you-should-know',
+    key: 'double-take',
     patch: {
       autoCheckUpdates: true,
       updateBehavior: 'ask-before-update',
@@ -1126,12 +1129,12 @@ test('the config route reports read-only and refuses to persist without a settin
   const harness = makeCtx({ llm: installedDeepSeekLlm([]) })
   apply(harness.ctx, { minDeltaChars: 0, cooldownTurns: 1 })
   harness.runInjections()
-  const route = harness.fetchRoutes.find((candidate) => candidate.path === '/api/dsh-you-should-know/config')
+  const route = harness.fetchRoutes.find((candidate) => candidate.path === '/api/dsh-double-take/config')
 
-  const read = await route.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/config', { method: 'GET' }))
+  const read = await route.fetch(new Request('http://127.0.0.1/api/dsh-double-take/config', { method: 'GET' }))
   assert.equal((await read.json()).writable, false)
 
-  const saved = await route.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/config', {
+  const saved = await route.fetch(new Request('http://127.0.0.1/api/dsh-double-take/config', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ mode: 'automatic' }),
@@ -1207,7 +1210,7 @@ test('the plugin runs the day-first automatic update check through the shell and
   assert.equal(shellCalls[0].command, TAG_DISCOVERY_COMMAND, 'the request is the one fixed discovery command')
   assert.equal(Object.hasOwn(shellCalls[0], 'url'), false, 'the request carries no release URL')
   assert.equal(updates.length, 1)
-  assert.equal(updates[0].key, 'you-should-know')
+  assert.equal(updates[0].key, 'double-take')
   assert.equal(updates[0].patch.lastSeenLatestVersion, 'v0.4.0')
   const now = new Date()
   const today = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0')
@@ -1254,8 +1257,8 @@ test('a volatile config edit reaches the update state without a remount', async 
   listener()
   await settle()
 
-  const route = harness.fetchRoutes.find((candidate) => candidate.path === '/api/dsh-you-should-know/update')
-  const body = await (await route.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/update', { method: 'GET' }))).json()
+  const route = harness.fetchRoutes.find((candidate) => candidate.path === '/api/dsh-double-take/update')
+  const body = await (await route.fetch(new Request('http://127.0.0.1/api/dsh-double-take/update', { method: 'GET' }))).json()
   assert.equal(body.update.autoCheckUpdates, false)
   assert.equal(body.update.updateBehavior, 'notify-only')
   assert.equal(body.update.lastAutoCheckDate, dateKey, 'the persisted date survives the volatile edit')
@@ -1296,12 +1299,12 @@ test('the full-config rule Add round-trips through the config route without rese
     })
     harness.runInjections()
     const listener = listenerOf(harness, 'session/event')
-    const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/notes')
-    const dismissRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/dismiss')
-    const configRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/config')
+    const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/notes')
+    const dismissRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/dismiss')
+    const configRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/config')
     assert.ok(listener && notesRoute && dismissRoute && configRoute)
-    const notesUrl = (name) => `http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=${name}`
-    const configUrl = 'http://127.0.0.1/api/dsh-you-should-know/config'
+    const notesUrl = (name) => `http://127.0.0.1/api/dsh-double-take/notes?sessionId=${name}`
+    const configUrl = 'http://127.0.0.1/api/dsh-double-take/config'
     const readConfig = async () => {
       const response = await configRoute.fetch(new Request(configUrl, { method: 'GET' }))
       assert.equal(response.status, 200)
@@ -1313,7 +1316,7 @@ test('the full-config rule Add round-trips through the config route without rese
       await settle()
       const listed = await (await notesRoute.fetch(new Request(notesUrl(name), { method: 'GET' }))).json()
       assert.equal(listed.notes.length, 1, 'the critical finding stays visible under criticalOnly')
-      const dismissed = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+      const dismissed = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ sessionId: name, noteId: listed.notes[0].id, action: 'dismissed', reason: 'not_relevant' }),
@@ -1322,7 +1325,7 @@ test('the full-config rule Add round-trips through the config route without rese
     }
     assert.equal(updates.length, 3, 'each delivered note records one durable update')
     for (const update of updates) {
-      assert.equal(update.key, 'you-should-know')
+      assert.equal(update.key, 'double-take')
       assert.deepEqual(Object.keys(update.patch), ['topicMemory'])
     }
     const durableBlob = updates[updates.length - 1].patch.topicMemory
@@ -1361,7 +1364,7 @@ test('the full-config rule Add round-trips through the config route without rese
     assert.deepEqual(savedBody.config, expectedConfig)
     const { mode: _mode, ...fields } = payload
     assert.deepEqual(updates, [{
-      key: 'you-should-know',
+      key: 'double-take',
       replaced: true,
       section: {
         autoCheckUpdates: true,
@@ -1403,9 +1406,9 @@ test('an automatic settings.replace preserves topicMemory through preserveFields
   try {
     apply(harness.ctx, { minDeltaChars: 0, cooldownTurns: 1, topicMemory: seeded })
     harness.runInjections()
-    const route = harness.fetchRoutes.find((candidate) => candidate.path === '/api/dsh-you-should-know/config')
+    const route = harness.fetchRoutes.find((candidate) => candidate.path === '/api/dsh-double-take/config')
     assert.ok(route, 'the config route is registered')
-    const saved = await route.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/config', {
+    const saved = await route.fetch(new Request('http://127.0.0.1/api/dsh-double-take/config', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ mode: 'automatic' }),
@@ -1413,7 +1416,7 @@ test('an automatic settings.replace preserves topicMemory through preserveFields
     assert.equal(saved.status, 200)
     assert.equal(updates.length, 1)
     assert.equal(updates[0].replaced, true)
-    assert.equal(updates[0].key, 'you-should-know')
+    assert.equal(updates[0].key, 'double-take')
     assert.equal(updates[0].section.topicMemory, seeded, 'the automatic replace carries the current durable blob')
   } finally {
     harness.disposeAll()
@@ -1441,18 +1444,18 @@ test('knew_it and delivery write topicMemory through settings.update merge and f
     await settle()
 
     assert.equal(writes.length, 1, 'delivery records one durable write')
-    assert.equal(writes[0].key, 'you-should-know')
+    assert.equal(writes[0].key, 'double-take')
     assert.deepEqual(Object.keys(writes[0].patch), ['topicMemory'], 'delivery merges only the durable blob')
     const delivered = JSON.parse(writes[0].patch.topicMemory)
     assert.equal(delivered.version, 1)
     assert.equal(delivered.seen.length, 1)
     assert.deepEqual(delivered.topics, [])
 
-    const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/notes')
-    const dismissRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/dismiss')
-    const listed = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=s1', { method: 'GET' }))).json()
+    const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/notes')
+    const dismissRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/dismiss')
+    const listed = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/notes?sessionId=s1', { method: 'GET' }))).json()
     assert.equal(listed.notes.length, 1)
-    const resolved = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+    const resolved = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ sessionId: 's1', noteId: listed.notes[0].id, action: 'knew_it' }),
@@ -1460,7 +1463,7 @@ test('knew_it and delivery write topicMemory through settings.update merge and f
     assert.deepEqual(await resolved.json(), { ok: true, resolved: true, resolution: 'knew_it' })
 
     assert.equal(writes.length, 2, 'knew_it records one durable write')
-    assert.equal(writes[1].key, 'you-should-know')
+    assert.equal(writes[1].key, 'double-take')
     assert.deepEqual(Object.keys(writes[1].patch), ['topicMemory'])
     const acknowledged = JSON.parse(writes[1].patch.topicMemory)
     assert.equal(acknowledged.version, 1)
@@ -1486,11 +1489,11 @@ test('knew_it and delivery write topicMemory through settings.update merge and f
     const session = sessionWith('r1', 1, 'done')
     listener(session, session.lastEvent)
     await settle()
-    const notesRoute = rejecting.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/notes')
-    const dismissRoute = rejecting.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/dismiss')
-    const listed = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=r1', { method: 'GET' }))).json()
+    const notesRoute = rejecting.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/notes')
+    const dismissRoute = rejecting.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/dismiss')
+    const listed = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/notes?sessionId=r1', { method: 'GET' }))).json()
     assert.equal(listed.notes.length, 1, 'a rejected settings write leaves delivery working')
-    const resolved = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+    const resolved = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ sessionId: 'r1', noteId: listed.notes[0].id, action: 'knew_it' }),

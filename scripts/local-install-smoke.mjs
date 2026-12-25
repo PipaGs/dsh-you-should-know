@@ -20,7 +20,7 @@
 //
 // Usage:
 //   node scripts/local-install-smoke.mjs
-//   node scripts/local-install-smoke.mjs github:PipaGs/dsh-you-should-know#<sha>
+//   node scripts/local-install-smoke.mjs github:PipaGs/dsh-double-take#<sha>
 //   node scripts/local-install-smoke.mjs --help
 
 import { spawnSync } from 'node:child_process'
@@ -30,7 +30,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const NAME = 'dsh-you-should-know'
+const NAME = 'dsh-double-take'
 const SCRATCH = join(ROOT, 'node_modules', '.smoke-local')
 const PACK_DIR = join(SCRATCH, 'pack')
 const CONSUMER = join(SCRATCH, 'consumer')
@@ -42,7 +42,7 @@ const USAGE = [
   'Usage: node scripts/local-install-smoke.mjs [<install-spec>]',
   '',
   '  <install-spec>  install this spec instead of the packed working tree,',
-  '                  for example github:PipaGs/dsh-you-should-know#<sha>',
+  '                  for example github:PipaGs/dsh-double-take#<sha>',
   '  --help          print this message',
 ].join('\n')
 
@@ -207,7 +207,7 @@ function installIntoConsumer(check, target, label) {
   mkdirSync(CONSUMER, { recursive: true })
   writeFileSync(
     join(CONSUMER, 'package.json'),
-    `${JSON.stringify({ name: 'dsh-you-should-know-local-smoke', private: true, version: '0.0.0' }, null, 2)}\n`,
+    `${JSON.stringify({ name: 'dsh-double-take-local-smoke', private: true, version: '0.0.0' }, null, 2)}\n`,
   )
   let result = runNpm(['install', target, '--ignore-scripts', '--no-save'], CONSUMER)
   if (result.status !== 0) {
@@ -312,7 +312,7 @@ function checkClientBundleText(check, clientPath) {
   check('the installed lib/client.js has no top-level import or export', topLevelModuleSyntax.length === 0, topLevelModuleSyntax.join(' | '))
   const envelope =
     text.includes('window.__ModuleLoader__.load({') &&
-    /\bid:\s*'dsh-you-should-know'/.test(text) &&
+    /\bid:\s*'dsh-double-take'/.test(text) &&
     /factory\(require\)\s*\{/.test(text)
   check('the installed lib/client.js is a window.__ModuleLoader__.load({ id, factory(require) }) script', envelope)
 }

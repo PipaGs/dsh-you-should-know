@@ -33,7 +33,7 @@ export const DEEPSEEK_MODEL = 'deepseek-flash'
 export const DEEPSEEK_MESSAGES_BASE_URL = 'https://api.deepseek.com/anthropic'
 export const DEEPSEEK_MESSAGES_URL = 'https://api.deepseek.com/anthropic/v1/messages'
 export const DEEPSEEK_ANTHROPIC_VERSION = '2023-06-01'
-export const DEEPSEEK_USER_AGENT = 'dsh-you-should-know-note-voice-eval/1 (+https://github.com/PipaGs/dsh-you-should-know)'
+export const DEEPSEEK_USER_AGENT = 'dsh-double-take-note-voice-eval/1 (+https://github.com/PipaGs/dsh-double-take)'
 export const DEFAULT_MAX_TOKENS = 768
 /** Hard cap for the opt-in synthetic raw reply capture. */
 export const DEEPSEEK_RAW_REPLY_MAX_CHARS = 4096
