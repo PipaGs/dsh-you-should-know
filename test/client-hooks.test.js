@@ -218,10 +218,10 @@ async function loadDock(options = {}) {
     }
     fetchCalls.push(url)
     requests.push({ method: 'GET', url })
-    if (url.startsWith('api/dsh-you-should-know/config')) {
+    if (url.startsWith('api/dsh-double-take/config')) {
       return { ok: true, json: async () => ({ ok: true, writable: true, config }) }
     }
-    if (url.startsWith('api/dsh-you-should-know/history')) {
+    if (url.startsWith('api/dsh-double-take/history')) {
       const historySessionId = new URL(url, 'http://localhost').searchParams.get('sessionId')
       const historyResponder = historyResponses.get(historySessionId)
       const history = typeof historyResponder === 'function' ? await historyResponder() : historyResponder || []
@@ -498,14 +498,14 @@ test('the browser polls document-relative api paths with no leading slash', asyn
   const view = env.runtime.mount(env.Dock, { sessionId: 'A' })
   await flushAsync()
   assert.equal(env.fetchCalls.length, 1)
-  assert.equal(env.fetchCalls[0].startsWith('api/dsh-you-should-know/notes'), true, 'the notes poll must be document-relative')
+  assert.equal(env.fetchCalls[0].startsWith('api/dsh-double-take/notes'), true, 'the notes poll must be document-relative')
   assert.equal(env.fetchCalls[0].startsWith('/'), false, 'a leading slash resolves against the origin, not the document')
 
   const button = findButton(view.output)
   assert.ok(button, 'the note renders with a dismiss control')
   button.props.onClick()
   await flushAsync()
-  assert.equal(env.dismissUrls.at(-1), 'api/dsh-you-should-know/dismiss', 'the dismiss post must be document-relative')
+  assert.equal(env.dismissUrls.at(-1), 'api/dsh-double-take/dismiss', 'the dismiss post must be document-relative')
   view.unmount()
 })
 
@@ -558,7 +558,7 @@ async function flushDock() {
 }
 
 function configUrl(url) {
-  return url.startsWith('api/dsh-you-should-know/config')
+  return url.startsWith('api/dsh-double-take/config')
 }
 
 test('Add to instructions fetches the current config and posts every field with the sentence appended', async () => {
@@ -657,7 +657,7 @@ test('Not now posts the decline action on the session route and writes no config
   notNow.props.onClick()
   await flushDock()
   assert.equal(env.dismissUrls.length, 1)
-  assert.equal(env.dismissUrls[0], 'api/dsh-you-should-know/session')
+  assert.equal(env.dismissUrls[0], 'api/dsh-double-take/session')
   assert.deepEqual(env.dismissCalls[0], { action: 'decline-rule-proposal', sessionId: 'A', reasonId: 'too_minor' })
   assert.equal(env.requests.filter((request) => request.method === 'POST' && configUrl(request.url)).length, 0, 'Not now never writes config')
   assert.equal(findTextButton(view.output, 'Not now'), null, 'a successful decline removes the card')

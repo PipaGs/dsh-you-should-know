@@ -37,8 +37,8 @@ import { PLUGIN_VERSION } from '../lib/index.js'
 import { compareVersions, parseStableTag } from '../lib/update.js'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const CURRENT = '0.7.0'
-const PREVIOUS = '0.6.0'
+const CURRENT = '0.8.0'
+const PREVIOUS = '0.7.0'
 
 // A literal dot in a version must not act as a RegExp wildcard.
 const CURRENT_PATTERN = CURRENT.replace(/\./g, '\\.')
@@ -78,7 +78,7 @@ test('package.json, PLUGIN_VERSION, and the README install address agree', () =>
   const specs = [...readme.matchAll(/^[^\n]*\bdsh\s+plugin\b[^\n]*?\badd\s+(\S+)/gm)].map((m) => m[1])
   assert.ok(specs.length > 0, 'the README documents at least one tag-pinned install address')
   for (const spec of specs) {
-    assert.equal(spec, `github:PipaGs/dsh-you-should-know#v${CURRENT}`, spec + ' is the pinned address for ' + CURRENT)
+    assert.equal(spec, `github:PipaGs/dsh-double-take#v${CURRENT}`, spec + ' is the pinned address for ' + CURRENT)
   }
 })
 

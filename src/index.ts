@@ -1,4 +1,4 @@
-// Host half of dsh-you-should-know.
+// Host half of dsh-double-take.
 //
 // The plugin watches completed root-agent turns, asks a separately configured
 // reviewer model for a second opinion, and stores any resulting note in
@@ -122,11 +122,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object'
 }
 
-export const name = 'dsh-you-should-know'
+export const name = 'dsh-double-take'
 
 // The running plugin version. It mirrors package.json, and the update checker
 // compares it against the newest stable Git tag of the public repository.
-export const PLUGIN_VERSION = '0.7.0'
+export const PLUGIN_VERSION = '0.8.0'
 
 /**
  * Declarative row schema for the host settings service. Every field is volatile,
@@ -173,7 +173,7 @@ export const Config = z.object({
 
 // The plugin row id: the settings persistence key for the single row this
 // package mounts. It is also the Plugins settings card key.
-const ROW_ID = 'you-should-know'
+const ROW_ID = 'double-take'
 
 // Process-global ownership token. Composing the same package twice — two Loader
 // rows resolving to one module instance, or two cache-busted imports of this
@@ -181,7 +181,7 @@ const ROW_ID = 'you-should-know'
 // enough: two fresh imports have separate module scopes but share globalThis,
 // so the claim lives there, keyed by a registered symbol every import resolves
 // to the same value.
-const OWNER_KEY = Symbol.for('dsh-you-should-know.reviewer-owner')
+const OWNER_KEY = Symbol.for('dsh-double-take.reviewer-owner')
 
 /** The process-global ownership record the claim token lives in. */
 interface OwnershipToken {
@@ -207,7 +207,7 @@ function releaseOwnership(token: OwnershipToken): void {
 }
 
 function warn(message: string): void {
-  console.warn(`[dsh-you-should-know] ${message}`)
+  console.warn(`[dsh-double-take] ${message}`)
 }
 
 function describe(error: unknown): string {
@@ -383,7 +383,7 @@ export function apply(ctx: HostContext, rawConfig: unknown): void {
     } finally {
       releaseOwnership(token)
     }
-  }, 'dsh-you-should-know: teardown')
+  }, 'dsh-double-take: teardown')
 
   ctx.on('session/event', (session, event) => {
     try {
@@ -492,7 +492,7 @@ export function apply(ctx: HostContext, rawConfig: unknown): void {
       const route: HostFetchRoute = { path: capability.path, methods: [...capability.methods], requestBody: capability.requestBody, fetch: fetchHandler }
       hostCtx.effect(
         () => hostCtx.connection.fetch.register(route),
-        `dsh-you-should-know: ${route.path} Fetch route`,
+        `dsh-double-take: ${route.path} Fetch route`,
       )
     }
   })

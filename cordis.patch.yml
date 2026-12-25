@@ -1,4 +1,4 @@
-# dsh-you-should-know installs one quiet reviewer row.
+# dsh-double-take installs one quiet reviewer row.
 #
 # The reviewer route is adaptive by default: the plugin asks the live DSH LLM
 # registry which DeepSeek route the current build mounts and prefers a stable
@@ -14,8 +14,8 @@
 # replaces the whole config of the row it matches, so restate every key you
 # want to keep:
 #
-#   - id: you-should-know
-#     name: dsh-you-should-know
+#   - id: double-take
+#     name: dsh-double-take
 #     config:
 #       provider: deepseek-official
 #       model: deepseek-flash
@@ -33,8 +33,8 @@
 # additionalInstructions, and customReviewerPrompt keys are bounded and
 # live-updatable; a row that omits them keeps the Balanced default and empty text.
 - insert:
-    - id: you-should-know
-      name: dsh-you-should-know
+    - id: double-take
+      name: dsh-double-take
       config:
         minDeltaChars: 1200
         cooldownTurns: 3

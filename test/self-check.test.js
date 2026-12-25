@@ -14,15 +14,15 @@ import {
 } from '../lib/self-check.js'
 
 const EXPECTED_ROUTES = [
-  ['notes', '/api/dsh-you-should-know/notes', ['GET', 'HEAD'], 'buffered'],
-  ['history', '/api/dsh-you-should-know/history', ['GET', 'HEAD'], 'buffered'],
-  ['dismiss', '/api/dsh-you-should-know/dismiss', ['POST'], 'streaming'],
-  ['status', '/api/dsh-you-should-know/status', ['GET', 'HEAD'], 'buffered'],
-  ['session', '/api/dsh-you-should-know/session', ['GET', 'HEAD', 'POST'], 'buffered'],
-  ['explain', '/api/dsh-you-should-know/explain', ['POST'], 'buffered'],
-  ['config', '/api/dsh-you-should-know/config', ['GET', 'HEAD', 'POST'], 'buffered'],
-  ['update', '/api/dsh-you-should-know/update', ['GET', 'HEAD', 'POST'], 'buffered'],
-  ['self-check', '/api/dsh-you-should-know/self-check', ['GET', 'HEAD'], 'buffered'],
+  ['notes', '/api/dsh-double-take/notes', ['GET', 'HEAD'], 'buffered'],
+  ['history', '/api/dsh-double-take/history', ['GET', 'HEAD'], 'buffered'],
+  ['dismiss', '/api/dsh-double-take/dismiss', ['POST'], 'streaming'],
+  ['status', '/api/dsh-double-take/status', ['GET', 'HEAD'], 'buffered'],
+  ['session', '/api/dsh-double-take/session', ['GET', 'HEAD', 'POST'], 'buffered'],
+  ['explain', '/api/dsh-double-take/explain', ['POST'], 'buffered'],
+  ['config', '/api/dsh-double-take/config', ['GET', 'HEAD', 'POST'], 'buffered'],
+  ['update', '/api/dsh-double-take/update', ['GET', 'HEAD', 'POST'], 'buffered'],
+  ['self-check', '/api/dsh-double-take/self-check', ['GET', 'HEAD'], 'buffered'],
 ]
 
 const ALL_HANDLERS = Object.fromEntries(ROUTE_CAPABILITIES.map((capability) => [capability.name, () => {}]))
@@ -48,7 +48,7 @@ async function manifestVersion() {
 }
 
 const baseDiagnostics = { configured: true, reviewerMode: 'balanced', runtimeStatus: 'idle' }
-const baseUpdate = { currentVersion: '0.4.1', latestVersion: '0.4.1', latestTag: 'v0.4.1', installSpec: 'github:PipaGs/dsh-you-should-know#v0.4.1', source: 'git-tags', updateAvailable: false, dismissed: false, autoCheckUpdates: true, updateBehavior: 'ask-before-update', automaticSupported: false, lastAutoCheckDate: '', lastCheckedAt: null, lastResult: null }
+const baseUpdate = { currentVersion: '0.4.1', latestVersion: '0.4.1', latestTag: 'v0.4.1', installSpec: 'github:PipaGs/dsh-double-take#v0.4.1', source: 'git-tags', updateAvailable: false, dismissed: false, autoCheckUpdates: true, updateBehavior: 'ask-before-update', automaticSupported: false, lastAutoCheckDate: '', lastCheckedAt: null, lastResult: null }
 
 function build(overrides = {}) {
   return buildSelfCheckPayload({
@@ -62,11 +62,19 @@ function build(overrides = {}) {
 }
 
 test('the shared capability table is the single registration source and lists every route', () => {
-  assert.equal(SELF_CHECK_PATH, '/api/dsh-you-should-know/self-check')
+  assert.equal(SELF_CHECK_PATH, '/api/dsh-double-take/self-check')
   assert.deepEqual(
     ROUTE_CAPABILITIES.map((capability) => [capability.name, capability.path, [...capability.methods], capability.requestBody]),
     EXPECTED_ROUTES,
   )
+})
+
+test('the route registry exposes only the new namespace and no old alias', () => {
+  for (const capability of ROUTE_CAPABILITIES) {
+    assert.equal(capability.path.startsWith('/api/dsh-double-take/'), true, capability.name + ' uses the new namespace')
+    assert.equal(capability.path.includes('you-should-know'), false, capability.name + ' has no old alias')
+  }
+  assert.equal(SELF_CHECK_PATH, '/api/dsh-double-take/self-check')
 })
 
 test('the capability view reports names, methods, and whether a handler is registered', () => {
@@ -146,7 +154,7 @@ test('the update summary keeps only the bounded enum, version, and date fields',
 test('the self-check reports the Git tag source and the exact pinned target spec', () => {
   const payload = build()
   assert.equal(payload.update.source, 'git-tags')
-  assert.equal(payload.update.installSpec, 'github:PipaGs/dsh-you-should-know#v0.4.1')
+  assert.equal(payload.update.installSpec, 'github:PipaGs/dsh-double-take#v0.4.1')
   assert.equal(payload.update.automaticSupported, false)
 })
 
@@ -180,15 +188,15 @@ test('updateSummary bounds strings and numbers and drops unknown fields', () => 
 test('updateSummary drops a malformed or oversized install spec instead of forwarding it', () => {
   for (const installSpec of [
     'https://evil.example/package.tgz',
-    'github:PipaGs/dsh-you-should-know#main',
-    'github:PipaGs/dsh-you-should-know#v0.4.1-rc.1',
+    'github:PipaGs/dsh-double-take#main',
+    'github:PipaGs/dsh-double-take#v0.4.1-rc.1',
     'github:' + 'a'.repeat(160) + '#v0.4.1',
-    'github:PipaGs/dsh-you-should-know#v0.4.1\nEVIL',
+    'github:PipaGs/dsh-double-take#v0.4.1\nEVIL',
   ]) {
     assert.equal(Object.hasOwn(updateSummary({ installSpec }), 'installSpec'), false, installSpec + ' must be dropped')
   }
   assert.equal(updateSummary({ installSpec: '' }).installSpec, '', 'an unknown target stays an explicit empty string')
-  assert.equal(updateSummary({ installSpec: 'github:PipaGs/dsh-you-should-know#v0.4.1' }).installSpec, 'github:PipaGs/dsh-you-should-know#v0.4.1')
+  assert.equal(updateSummary({ installSpec: 'github:PipaGs/dsh-double-take#v0.4.1' }).installSpec, 'github:PipaGs/dsh-double-take#v0.4.1')
 })
 
 test('the two running-version names are one value by design', () => {

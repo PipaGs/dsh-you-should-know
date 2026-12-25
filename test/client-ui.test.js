@@ -7,7 +7,7 @@ import { DISMISS_REASONS, DISMISS_REASON_LABELS, RULE_SENTENCES, hashNoteId, sho
 const SOURCE_URL = new URL('../lib/client.js', import.meta.url)
 
 const CARD_SLOT = 'plugins.bundle.config'
-const CARD_KEY = 'dsh-you-should-know'
+const CARD_KEY = 'dsh-double-take'
 const ACTION_SLOT = 'conversation.session.header.actions'
 const CARD_SLOT_DOCK = 'conversation.input.dock'
 
@@ -436,9 +436,19 @@ test('the settings card refreshes once on mount from the document-relative confi
   const view = env.runtime.mount(env.cardComponent().component, { connection: env.connection })
   await flushAsync()
   assert.equal(env.calls.length, 1)
-  assert.equal(env.calls[0].url, 'api/dsh-you-should-know/config')
+  assert.equal(env.calls[0].url, 'api/dsh-double-take/config')
   assert.equal(env.calls[0].init.method, undefined, 'the mount refresh is a GET')
-  assert.match(textOf(view.output), /You Should Know/)
+  assert.match(textOf(view.output), /Double Take/)
+  view.unmount()
+})
+
+test('the settings mode radios use the double-take radio group name', async () => {
+  const env = await loadBundle({ backend: configBackend() })
+  const view = env.runtime.mount(env.cardComponent().component, { connection: env.connection })
+  await flushAsync()
+  const radios = findAll(view.output, 'input').filter((node) => node.props.type === 'radio')
+  assert.equal(radios.length, 2)
+  assert.deepEqual(radios.map((node) => node.props.name), ['double-take-mode', 'double-take-mode'])
   view.unmount()
 })
 
@@ -482,7 +492,7 @@ test('Save posts the exact bounded config for the selected route', async () => {
 
   const post = env.calls.find((call) => call.init && call.init.method === 'POST')
   assert.ok(post, 'Save POSTs the config')
-  assert.equal(post.url, 'api/dsh-you-should-know/config')
+  assert.equal(post.url, 'api/dsh-double-take/config')
   assert.deepEqual(JSON.parse(post.init.body), {
     mode: 'pinned',
     provider: 'zeta',
@@ -595,7 +605,7 @@ test('the note card code is preserved alongside the new settings surfaces', asyn
 
 function sessionBackend(state) {
   return async (url, init = {}) => {
-    if (url.startsWith('api/dsh-you-should-know/session') && init.method === 'POST') {
+    if (url.startsWith('api/dsh-double-take/session') && init.method === 'POST') {
       const body = JSON.parse(init.body)
       state.sessionPosts.push(body)
       if (body.action === 'set-model') {
@@ -619,10 +629,10 @@ function sessionBackend(state) {
         return { status: 200, body: { ok: true, action: 'resume', resumed: true } }
       }
     }
-    if (url.startsWith('api/dsh-you-should-know/session')) {
+    if (url.startsWith('api/dsh-double-take/session')) {
       return { status: 200, body: { ok: true, ...state.session } }
     }
-    if (url.startsWith('api/dsh-you-should-know/config')) {
+    if (url.startsWith('api/dsh-double-take/config')) {
       return { status: 200, body: { ok: true, writable: true, config: { mode: 'automatic', minDeltaChars: 1200, cooldownTurns: 3, maxContextMessages: 12, maxTokens: 768 }, catalog: { providers: [{ id: 'alpha', models: ['a-model', 'b-model'] }] } } }
     }
     return { status: 200, body: { ok: true } }
@@ -659,7 +669,7 @@ test('the session action shows the effective route, source, status, and pending 
   assert.match(rendered, /Effective: alpha\/a-model · Global/, 'the effective route source label is rendered')
   assert.match(rendered, /quota_exhausted/)
   assert.match(rendered, /Pending notes: 1/, 'pending note count is shown')
-  assert.equal(env.calls[0].url, 'api/dsh-you-should-know/session?sessionId=s-1')
+  assert.equal(env.calls[0].url, 'api/dsh-double-take/session?sessionId=s-1')
   view.unmount()
 })
 
@@ -741,20 +751,20 @@ test('the session action refreshes on focus and connection reset and on session 
   env.fireFocus()
   await flushAsync()
   assert.ok(env.calls.length > before, 'focus refreshes the open panel')
-  assert.equal(env.calls.at(-2).url, 'api/dsh-you-should-know/session?sessionId=s-1')
-  assert.equal(env.calls.at(-1).url, 'api/dsh-you-should-know/config')
+  assert.equal(env.calls.at(-2).url, 'api/dsh-double-take/session?sessionId=s-1')
+  assert.equal(env.calls.at(-1).url, 'api/dsh-double-take/config')
 
   const afterFocus = env.calls.length
   env.fireConnectionReset()
   await flushAsync()
   assert.ok(env.calls.length > afterFocus, 'a connection reset refreshes the open panel')
-  assert.equal(env.calls.at(-2).url, 'api/dsh-you-should-know/session?sessionId=s-1')
+  assert.equal(env.calls.at(-2).url, 'api/dsh-double-take/session?sessionId=s-1')
 
   const beforeChange = env.calls.length
   view.render({ sessionId: 's-2' })
   await flushAsync()
   const changed = env.calls.slice(beforeChange).map((call) => call.url)
-  assert.ok(changed.includes('api/dsh-you-should-know/session?sessionId=s-2'), 'a session change refreshes the new session')
+  assert.ok(changed.includes('api/dsh-double-take/session?sessionId=s-2'), 'a session change refreshes the new session')
   view.unmount()
 })
 
@@ -766,7 +776,7 @@ test('the session action never renders a transcript or posts to the primary agen
   await flushAsync()
   assert.equal(textOf(view.output).includes(secret), false)
   for (const call of env.calls) {
-    assert.equal(call.url.startsWith('api/dsh-you-should-know/'), true, 'only plugin-owned document-relative routes are used')
+    assert.equal(call.url.startsWith('api/dsh-double-take/'), true, 'only plugin-owned document-relative routes are used')
   }
   view.unmount()
 })
@@ -885,7 +895,7 @@ function dockCardWidth(wrapperStyle, cardStyle, containerWidth, variables) {
 
 function notesBackend(notes) {
   return async (url) => {
-    if (url.startsWith('api/dsh-you-should-know/notes')) return { status: 200, body: { ok: true, notes } }
+    if (url.startsWith('api/dsh-double-take/notes')) return { status: 200, body: { ok: true, notes } }
     return { status: 200, body: { ok: true } }
   }
 }
@@ -896,8 +906,8 @@ function historyBackend(options = {}) {
   const history = options.history || []
   const historyCount = Number.isInteger(options.historyCount) ? options.historyCount : history.length
   return async (url) => {
-    if (url.startsWith('api/dsh-you-should-know/history')) return { status: 200, body: { ok: true, history } }
-    if (url.startsWith('api/dsh-you-should-know/notes')) return { status: 200, body: { ok: true, notes, historyCount } }
+    if (url.startsWith('api/dsh-double-take/history')) return { status: 200, body: { ok: true, history } }
+    if (url.startsWith('api/dsh-double-take/notes')) return { status: 200, body: { ok: true, notes, historyCount } }
     return { status: 200, body: { ok: true } }
   }
 }
@@ -973,7 +983,7 @@ test('the note card renders every undismissed note oldest-first and dismisses on
   assert.equal(remaining.length, 1, 'Dismiss removes exactly one note')
   assert.match(textOf(remaining[0]), /Newer finding\./)
 
-  const posts = env.calls.filter((call) => call.url === 'api/dsh-you-should-know/dismiss')
+  const posts = env.calls.filter((call) => call.url === 'api/dsh-double-take/dismiss')
   assert.equal(posts.length, 1)
   assert.deepEqual(JSON.parse(posts[0].init.body), { sessionId: 's-1', noteId: 'n-old', action: 'dismissed' })
   view.unmount()
@@ -1277,7 +1287,7 @@ test('the open history panel fails closed for a control-carrying entry', async (
   assert.equal(composer.draft, 'keep me', 'the draft is untouched')
   assert.equal(composer.setDraftCalls, 0, 'setDraft is never called')
   assert.deepEqual(composer.sent, [], 'Add to chat never sends')
-  assert.equal(env.calls.filter((call) => call.url === 'api/dsh-you-should-know/dismiss').length, 0, 'no dismiss POST is made for n-history-ctl')
+  assert.equal(env.calls.filter((call) => call.url === 'api/dsh-double-take/dismiss').length, 0, 'no dismiss POST is made for n-history-ctl')
   view.unmount()
 })
 
@@ -1491,7 +1501,7 @@ test('Add to chat with an action resolves the note and removes the card', async 
   const { env, view } = await mountNotes([NOTE_ACTION], composer)
   pressControl('Add to chat', buttonByText(view.output, 'Add to chat'), composer)
   assert.equal(buttonByText(view.output, 'Add to chat'), null, 'the resolved card leaves the stack immediately')
-  const posts = env.calls.filter((call) => call.url === 'api/dsh-you-should-know/dismiss')
+  const posts = env.calls.filter((call) => call.url === 'api/dsh-double-take/dismiss')
   assert.equal(posts.length, 1)
   assert.deepEqual(JSON.parse(posts[0].init.body), { sessionId: 's-1', noteId: 'n-action', action: 'added_to_chat' })
   view.unmount()
@@ -1605,7 +1615,7 @@ test('Add to chat fails quietly when the composer action face is unavailable', a
 
 /** The history-fetch count for one environment. */
 function historyFetchCount(env) {
-  return env.calls.filter((call) => call.url.startsWith('api/dsh-you-should-know/history')).length
+  return env.calls.filter((call) => call.url.startsWith('api/dsh-double-take/history')).length
 }
 
 test('Add to chat resolves the note, removes the card immediately, and posts added_to_chat', async () => {
@@ -1616,7 +1626,7 @@ test('Add to chat resolves the note, removes the card immediately, and posts add
   assert.equal(buttonByText(view.output, 'Add to chat'), null, 'the resolved card leaves the stack immediately')
   assert.deepEqual(composer.sent, [], 'Add to chat never sends')
 
-  const posts = env.calls.filter((call) => call.url === 'api/dsh-you-should-know/dismiss')
+  const posts = env.calls.filter((call) => call.url === 'api/dsh-double-take/dismiss')
   assert.equal(posts.length, 1, 'one click posts exactly one resolve transition')
   assert.deepEqual(JSON.parse(posts[0].init.body), { sessionId: 's-1', noteId: 'n-1', action: 'added_to_chat' })
   view.unmount()
@@ -1648,7 +1658,7 @@ test('Add to chat that cannot write the draft leaves the card active and never r
   assert.ok(button, 'the action is offered even when the composer cannot accept it')
   button.props.onClick()
   assert.ok(buttonByText(view.output, 'Add to chat'), 'a failed draft write keeps the card active')
-  assert.equal(env.calls.filter((call) => call.url === 'api/dsh-you-should-know/dismiss').length, 0, 'a failed draft write never resolves the note')
+  assert.equal(env.calls.filter((call) => call.url === 'api/dsh-double-take/dismiss').length, 0, 'a failed draft write never resolves the note')
   view.unmount()
 })
 
@@ -1659,7 +1669,7 @@ test('a resolved Add to chat card cannot be re-inserted or re-resolved', async (
   view.render({ sessionId: 's-1', inputActions: composer.inputActions, input: { draft: composer.draft } })
   assert.equal(buttonByText(view.output, 'Add to chat'), null, 'the resolved card never returns')
   assert.equal(composer.draft, NOTE_DRAFT, 'no second insertion happens')
-  assert.equal(env.calls.filter((call) => call.url === 'api/dsh-you-should-know/dismiss').length, 1, 'exactly one resolve transition is posted')
+  assert.equal(env.calls.filter((call) => call.url === 'api/dsh-double-take/dismiss').length, 1, 'exactly one resolve transition is posted')
   view.unmount()
 })
 
@@ -1763,7 +1773,7 @@ test('a resolved history entry is read-only and cannot be re-resolved', async ()
 
   assert.equal(buttonByText(view.output, 'Dismiss'), null, 'a resolved entry offers no Dismiss')
   assert.equal(buttonByText(view.output, 'Add to chat'), null, 'a resolved entry offers no Add to chat')
-  assert.equal(env.calls.filter((call) => call.url === 'api/dsh-you-should-know/dismiss').length, 0, 'nothing can be re-resolved')
+  assert.equal(env.calls.filter((call) => call.url === 'api/dsh-double-take/dismiss').length, 0, 'nothing can be re-resolved')
   view.unmount()
 })
 
@@ -1791,7 +1801,7 @@ test('an active history entry keeps Add to chat while a resolved one stays read-
 
   addButtons[0].props.onClick()
   assert.equal(composer.draft, 'Fix this reviewer finding: Active finding.', 'the history entry writes the draft once')
-  const posts = env.calls.filter((call) => call.url === 'api/dsh-you-should-know/dismiss')
+  const posts = env.calls.filter((call) => call.url === 'api/dsh-double-take/dismiss')
   assert.equal(posts.length, 1)
   assert.deepEqual(JSON.parse(posts[0].init.body), { sessionId: 's-1', noteId: 'n-active', action: 'added_to_chat' })
   view.unmount()
@@ -1825,14 +1835,14 @@ test('a stale history response for session A never populates session B', async (
   let releaseA
   const gateA = new Promise((resolve) => { releaseA = resolve })
   const backend = async (url) => {
-    if (url.startsWith('api/dsh-you-should-know/history')) {
+    if (url.startsWith('api/dsh-double-take/history')) {
       if (url.includes('sessionId=A')) {
         await gateA
         return { status: 200, body: { ok: true, history: [{ id: 'A:1', note: 'Alpha finding.', importance: 'high', createdAt: 1, resolved: false }] } }
       }
       return { status: 200, body: { ok: true, history: [{ id: 'B:1', note: 'Beta finding.', importance: 'high', createdAt: 2, resolved: false }] } }
     }
-    if (url.startsWith('api/dsh-you-should-know/notes')) {
+    if (url.startsWith('api/dsh-double-take/notes')) {
       const sessionId = new URL(url, 'http://localhost').searchParams.get('sessionId')
       return { status: 200, body: { ok: true, notes: [], historyCount: sessionId === 'A' ? 1 : 1 } }
     }
@@ -1863,7 +1873,7 @@ test('a session with no notes and no history renders no dock at all', async () =
 
   assert.equal(view.output, null, 'the empty dock renders nothing, not an empty banner')
   assert.equal(textOf(view.output), '', 'no empty-state text is left above the composer')
-  assert.equal(findByAria(view.output, 'You should know'), null, 'no empty-state label remains')
+  assert.equal(findByAria(view.output, 'Double Take'), null, 'no empty-state label remains')
   assert.equal(findAll(view.output, 'section').length, 0, 'no empty card element occupies layout')
   for (const label of ['Add to chat', 'Dismiss', 'Knew it', 'Thanks', 'Explain']) {
     assert.equal(buttonByText(view.output, label), null, 'the empty session offers no ' + label + ' action')
@@ -1890,7 +1900,7 @@ test('an empty session stays empty across an unmount and a fresh mount after a h
 test('a real note appears as soon as the poll reports one, with its heading and actions', async () => {
   let notes = []
   const backend = async (url) => {
-    if (url.startsWith('api/dsh-you-should-know/notes')) return { status: 200, body: { ok: true, notes, historyCount: notes.length } }
+    if (url.startsWith('api/dsh-double-take/notes')) return { status: 200, body: { ok: true, notes, historyCount: notes.length } }
     return { status: 200, body: { ok: true } }
   }
   const env = await loadBundle({ backend, allowIntervals: true })
@@ -1902,9 +1912,9 @@ test('a real note appears as soon as the poll reports one, with its heading and 
   env.runIntervals()
   await flushAsync()
   assert.match(textOf(view.output), /A real finding\./, 'the real note renders once it exists')
-  assert.match(textOf(view.output), /You should know/, 'the usual heading returns with the note')
+  assert.match(textOf(view.output), /Double Take/, 'the usual heading returns with the note')
   assert.doesNotMatch(textOf(view.output), /No notes yet/, 'no empty-state text comes back with the note')
-  const card = findByAria(view.output, 'You should know')
+  const card = findByAria(view.output, 'Double Take')
   assert.ok(card, 'the populated dock carries the note card')
   assert.equal(card.props.role, 'note', 'the populated dock is a finding card')
   assert.ok(buttonByText(view.output, 'Add to chat'), 'the note keeps its Add to chat action')
@@ -1914,7 +1924,7 @@ test('a real note appears as soon as the poll reports one, with its heading and 
 
 test('switching from a note session to an empty session hides the dock, and back', async () => {
   const backend = async (url) => {
-    if (url.startsWith('api/dsh-you-should-know/notes')) {
+    if (url.startsWith('api/dsh-double-take/notes')) {
       const sessionId = new URL(url, 'http://localhost').searchParams.get('sessionId')
       const notes = sessionId === 'A' ? [{ id: 'A:1', note: 'Alpha finding.', importance: 'high', createdAt: 1 }] : []
       return { status: 200, body: { ok: true, notes, historyCount: 0 } }
@@ -2005,7 +2015,7 @@ test('the session header offers Default plus the five modes and never posts glob
   await flushAsync()
   assert.deepEqual(state.sessionPosts.at(-1), { action: 'set-mode', sessionId: 's-1', mode: 'paranoid' })
   assert.equal(
-    env.calls.some((call) => call.url.startsWith('api/dsh-you-should-know/config') && call.init && call.init.method === 'POST'),
+    env.calls.some((call) => call.url.startsWith('api/dsh-double-take/config') && call.init && call.init.method === 'POST'),
     false,
     'a session mode override never writes the global config route',
   )
@@ -2081,7 +2091,7 @@ const UPDATE_STATUS = {
   currentVersion: '0.3.8',
   latestVersion: '0.4.0',
   latestTag: 'v0.4.0',
-  installSpec: 'github:PipaGs/dsh-you-should-know#v0.4.0',
+  installSpec: 'github:PipaGs/dsh-double-take#v0.4.0',
   source: 'git-tags',
   updateAvailable: true,
   dismissed: false,
@@ -2103,7 +2113,7 @@ function updateBackend(overrides = {}, options = {}) {
   const status = { ...UPDATE_STATUS, ...overrides }
   const posts = []
   async function backend(url, init = {}) {
-    if (init.method === 'POST' && url === 'api/dsh-you-should-know/update') {
+    if (init.method === 'POST' && url === 'api/dsh-double-take/update') {
       const body = JSON.parse(init.body)
       posts.push(body)
       if (body.action === 'check') {
@@ -2202,7 +2212,7 @@ test('the update card shows the exact pinned spec and the restart note, and inst
   const view = mountSettingsCard(env)
   await flushAsync()
   assert.match(textOf(view.output), /v0\.4\.0/)
-  assert.match(textOf(view.output), /github:PipaGs\/dsh-you-should-know#v0\.4\.0/)
+  assert.match(textOf(view.output), /github:PipaGs\/dsh-double-take#v0\.4\.0/)
   assert.match(textOf(view.output), /Restart/)
   assert.ok(findByAria(view.output, 'Copy install spec'))
   assert.equal(typeof env.module.installBundle, 'undefined', 'the browser half exposes no install call')
@@ -2216,7 +2226,7 @@ test('the update card names the Git tag source and the exact target address', as
   const view = mountSettingsCard(env)
   await flushAsync()
   assert.match(textOf(view.output), /Git tags/)
-  assert.match(textOf(view.output), /target: github:PipaGs\/dsh-you-should-know#v0\.4\.0/)
+  assert.match(textOf(view.output), /target: github:PipaGs\/dsh-double-take#v0\.4\.0/)
   assert.equal(textOf(view.output).includes('Update check failed'), false)
   view.unmount()
 })
@@ -2232,7 +2242,7 @@ test('dismissing a version hides its card while a newer release surfaces again',
   assert.equal(findByAria(view.output, 'Copy install spec'), null, 'the dismissed version stays hidden')
   view.unmount()
 
-  const newer = updateBackend({ latestTag: 'v0.5.0', latestVersion: '0.5.0', installSpec: 'github:PipaGs/dsh-you-should-know#v0.5.0', dismissed: false, dismissedVersion: 'v0.4.0' })
+  const newer = updateBackend({ latestTag: 'v0.5.0', latestVersion: '0.5.0', installSpec: 'github:PipaGs/dsh-double-take#v0.5.0', dismissed: false, dismissedVersion: 'v0.4.0' })
   const env2 = await loadBundle({ backend: newer.backend })
   const view2 = mountSettingsCard(env2)
   await flushAsync()
@@ -2300,7 +2310,7 @@ test('Knew it and Thanks post their exact resolutions and remove the card', asyn
   await flushAsync()
   assert.equal(findAll(view.output, 'section').length, 0, 'Thanks removes the last card')
   const posts = env.calls
-    .filter((call) => call.url === 'api/dsh-you-should-know/dismiss')
+    .filter((call) => call.url === 'api/dsh-double-take/dismiss')
     .map((call) => JSON.parse(call.init.body))
   assert.deepEqual(posts, [
     { sessionId: 's-1', noteId: 'n-1', action: 'knew_it' },
@@ -2322,7 +2332,7 @@ test('chips render only for sampled note ids and never block or undo the dismiss
   const view = env.runtime.mount(env.dockComponent().component, { sessionId: 's-1' })
   await flushAsync()
   const posts = () => env.calls
-    .filter((call) => call.url === 'api/dsh-you-should-know/dismiss')
+    .filter((call) => call.url === 'api/dsh-double-take/dismiss')
     .map((call) => JSON.parse(call.init.body))
 
   let cards = findAll(view.output, 'section')
@@ -2385,7 +2395,7 @@ test('chips render only for sampled note ids and never block or undo the dismiss
     assert.equal(findByAria(otherView.output, 'Dismiss reason'), null, action + ' resolutions never show dismiss chips')
     assert.equal(textOf(otherView.output).includes('Too long / too much detail'), false, action + ' resolution shows no reason labels')
     const actionPosts = other.calls
-      .filter((call) => call.url === 'api/dsh-you-should-know/dismiss')
+      .filter((call) => call.url === 'api/dsh-double-take/dismiss')
       .map((call) => JSON.parse(call.init.body))
     assert.deepEqual(actionPosts, [{ sessionId: 's-1', noteId: 'n-sample', action }])
     otherView.unmount()
@@ -2436,7 +2446,7 @@ test('client chip labels and sampling parity with the host feedback module', asy
     buttonByText(group, DISMISS_REASON_LABELS[reason]).props.onClick()
     await flushAsync()
     const posts = env.calls
-      .filter((call) => call.url === 'api/dsh-you-should-know/dismiss')
+      .filter((call) => call.url === 'api/dsh-double-take/dismiss')
       .map((call) => JSON.parse(call.init.body))
     assert.deepEqual(posts.at(-1), { sessionId: 's-1', noteId: sampledId, action: 'dismissed', reason }, 'the ' + reason + ' chip posts the host wire id')
     view.unmount()
@@ -2447,11 +2457,11 @@ test('Explain is collapsed by default, expands inline, and reuses the cached tex
   const explainPosts = []
   const env = await loadBundle({
     backend: async (url, init = {}) => {
-      if (url.startsWith('api/dsh-you-should-know/explain')) {
+      if (url.startsWith('api/dsh-double-take/explain')) {
         explainPosts.push(JSON.parse(init.body))
         return { status: 200, body: { ok: true, cached: false, explanation: 'It matters because the cache is stale.' } }
       }
-      if (url.startsWith('api/dsh-you-should-know/notes')) {
+      if (url.startsWith('api/dsh-double-take/notes')) {
         return { status: 200, body: { ok: true, notes: [{ id: 'n-1', note: 'One important thing.', importance: 'high', createdAt: 1 }] } }
       }
       return { status: 200, body: { ok: true } }
@@ -2481,12 +2491,12 @@ test('a failed Explain shows a retry and never blocks the other card actions', a
   let attempts = 0
   const env = await loadBundle({
     backend: async (url) => {
-      if (url.startsWith('api/dsh-you-should-know/explain')) {
+      if (url.startsWith('api/dsh-double-take/explain')) {
         attempts += 1
         if (attempts === 1) return { status: 200, body: { ok: false, error: 'failed' } }
         return { status: 200, body: { ok: true, cached: false, explanation: 'Second attempt worked.' } }
       }
-      if (url.startsWith('api/dsh-you-should-know/notes')) {
+      if (url.startsWith('api/dsh-double-take/notes')) {
         return { status: 200, body: { ok: true, notes: [{ id: 'n-1', note: 'One thing.', importance: 'high', createdAt: 1 }] } }
       }
       return { status: 200, body: { ok: true } }
@@ -2516,7 +2526,7 @@ test('a note that already carries an explanation expands it without a request', 
   buttonByText(view.output, 'Explain').props.onClick()
   await flushAsync()
   assert.match(textOf(view.output), /Cached reasoning/)
-  assert.equal(env.calls.filter((call) => call.url === 'api/dsh-you-should-know/explain').length, 0)
+  assert.equal(env.calls.filter((call) => call.url === 'api/dsh-double-take/explain').length, 0)
   view.unmount()
 })
 
@@ -2541,7 +2551,7 @@ test('a note renders its delivery-time provenance line without a model call', as
   assert.ok(text.includes('custom instructions applied'))
   assert.ok(text.includes('custom prompt applied'))
   assert.equal(text.includes('balanced'), false, 'the line never shows the raw mode id')
-  assert.equal(env.calls.filter((call) => call.url === 'api/dsh-you-should-know/explain').length, 0)
+  assert.equal(env.calls.filter((call) => call.url === 'api/dsh-double-take/explain').length, 0)
   view.unmount()
 })
 
@@ -2656,7 +2666,7 @@ function selfCheckBackend(selfCheck, options = {}) {
   const calls = []
   async function backend(url, init = {}) {
     calls.push({ url, init })
-    if (url === 'api/dsh-you-should-know/self-check') {
+    if (url === 'api/dsh-double-take/self-check') {
       if (options.fail === true) return { status: 500, body: { ok: false, error: 'internal' } }
       return { status: 200, body: selfCheck }
     }
@@ -2694,7 +2704,7 @@ test('Run self-check calls the document-relative route through the authenticated
   await flushAsync()
   buttonByText(view.output, 'Run self-check').props.onClick()
   await flushAsync()
-  const call = harness.calls.find((entry) => entry.url === 'api/dsh-you-should-know/self-check')
+  const call = harness.calls.find((entry) => entry.url === 'api/dsh-double-take/self-check')
   assert.ok(call, 'the self-check request targets the plugin route')
   assert.equal(call.init.method, undefined, 'the self-check is a GET')
   assert.equal(call.init.cache, 'no-store')
@@ -2918,12 +2928,12 @@ function ruleBackend(options = {}) {
     ...(options.config || {}),
   }
   return async (url, init = {}) => {
-    if (url.startsWith('api/dsh-you-should-know/notes')) {
+    if (url.startsWith('api/dsh-double-take/notes')) {
       const body = { ok: true, notes: options.notes || [], historyCount: 0 }
       if ('ruleProposal' in options) body.ruleProposal = options.ruleProposal
       return { status: 200, body }
     }
-    if (url.startsWith('api/dsh-you-should-know/config')) {
+    if (url.startsWith('api/dsh-double-take/config')) {
       if (init.method === 'POST') return { status: 200, body: { ok: true, config } }
       return { status: 200, body: { ok: true, writable: true, config } }
     }
@@ -3020,19 +3030,19 @@ test('the critical-only toggle hides non-critical cards, shows the honest hidden
   // noteCount 3 is the unresolved total that drives the hidden indicator.
   let stored = { ...config }
   const backend = async (url, init = {}) => {
-    if (url.startsWith('api/dsh-you-should-know/notes')) {
+    if (url.startsWith('api/dsh-double-take/notes')) {
       const notes = stored.criticalOnly
         ? unresolved.filter((note) => note.importance === 'critical')
         : unresolved
       return { status: 200, body: { ok: true, notes, historyCount: 4, noteCount: unresolved.length, criticalOnly: stored.criticalOnly === true } }
     }
-    if (url === 'api/dsh-you-should-know/config' && init.method === 'POST') {
+    if (url === 'api/dsh-double-take/config' && init.method === 'POST') {
       const posted = JSON.parse(init.body)
       configPosts.push(posted)
       stored = { ...stored, ...posted }
       return { status: 200, body: { ok: true, config: stored, catalog: { providers: [{ id: 'alpha', models: ['a-model'] }] } } }
     }
-    if (url === 'api/dsh-you-should-know/config') {
+    if (url === 'api/dsh-double-take/config') {
       return { status: 200, body: { ok: true, writable: true, config: stored, catalog: { providers: [{ id: 'alpha', models: ['a-model'] }] } } }
     }
     return { status: 200, body: { ok: true } }
@@ -3115,7 +3125,7 @@ test('the critical-only toggle hides non-critical cards, shows the honest hidden
   assert.equal(findByAria(remounted.output, 'Critical only').props['aria-pressed'], true, 'a persisted criticalOnly renders the dock toggle pressed on a fresh mount')
   assert.equal(findAll(remounted.output, 'section').length, 1, 'the first poll returns only the critical note')
   assert.ok(textOf(remounted.output).includes('2 non-critical notes hidden'), 'a fresh mount shows the hidden indicator from noteCount')
-  assert.equal(fresh.calls.filter((call) => call.url === 'api/dsh-you-should-know/config').length, 0, 'the dock reads criticalOnly from the notes payload, not a config request')
+  assert.equal(fresh.calls.filter((call) => call.url === 'api/dsh-double-take/config').length, 0, 'the dock reads criticalOnly from the notes payload, not a config request')
   remounted.unmount()
 })
 
@@ -3134,17 +3144,17 @@ test('the digest groups same-path notes and keeps every per-note action', async 
   const dismissPosts = []
   const explainPosts = []
   const backend = async (url, init = {}) => {
-    if (url.startsWith('api/dsh-you-should-know/notes')) {
+    if (url.startsWith('api/dsh-double-take/notes')) {
       const notes = active.filter((note) => !resolved.has(note.id))
       return { status: 200, body: { ok: true, notes, historyCount: 0, noteCount: notes.length, criticalOnly: false } }
     }
-    if (url === 'api/dsh-you-should-know/dismiss') {
+    if (url === 'api/dsh-double-take/dismiss') {
       const body = JSON.parse(init.body)
       dismissPosts.push(body)
       resolved.add(body.noteId)
       return { status: 200, body: { ok: true } }
     }
-    if (url.startsWith('api/dsh-you-should-know/explain')) {
+    if (url.startsWith('api/dsh-double-take/explain')) {
       const body = JSON.parse(init.body)
       explainPosts.push(body)
       return { status: 200, body: { ok: true, explanation: 'Explanation for ' + body.noteId } }
@@ -3163,7 +3173,7 @@ test('the digest groups same-path notes and keeps every per-note action', async 
   const titled = (node, title) => findAll(node, 'button').filter((button) => button.props.title === title)
   const sectionWith = (text) => findAll(view.output, 'section').find((section) => textOf(section).includes(text)) || null
   const digest = (path, count = 2) => {
-    const header = `You should know · ${count} notes on ${path}`
+    const header = `Double Take · ${count} notes on ${path}`
     return sectionWith(header)
   }
 
@@ -3280,15 +3290,15 @@ test('critical-only filters before digest grouping and restoring the filter regr
     criticalOnly: false,
   }
   const backend = async (url, init = {}) => {
-    if (url.startsWith('api/dsh-you-should-know/notes')) {
+    if (url.startsWith('api/dsh-double-take/notes')) {
       // The client must filter before grouping even when the payload still carries every note.
       return { status: 200, body: { ok: true, notes, noteCount: notes.length, historyCount: 0, criticalOnly: stored.criticalOnly } }
     }
-    if (url === 'api/dsh-you-should-know/config' && init.method === 'POST') {
+    if (url === 'api/dsh-double-take/config' && init.method === 'POST') {
       stored = { ...stored, ...JSON.parse(init.body) }
       return { status: 200, body: { ok: true, config: stored, catalog: { providers: [{ id: 'alpha', models: ['a-model'] }] } } }
     }
-    if (url === 'api/dsh-you-should-know/config') {
+    if (url === 'api/dsh-double-take/config') {
       return { status: 200, body: { ok: true, writable: true, config: stored, catalog: { providers: [{ id: 'alpha', models: ['a-model'] }] } } }
     }
     return { status: 200, body: { ok: true } }
@@ -3296,7 +3306,7 @@ test('critical-only filters before digest grouping and restoring the filter regr
   const env = await loadBundle({ backend, allowIntervals: true })
   const view = env.runtime.mount(env.dockComponent().component, { sessionId: 's-1' })
   await flushAsync()
-  const digest = (path, count = 2) => findAll(view.output, 'section').find((section) => textOf(section).includes(`You should know · ${count} notes on ${path}`)) || null
+  const digest = (path, count = 2) => findAll(view.output, 'section').find((section) => textOf(section).includes(`Double Take · ${count} notes on ${path}`)) || null
   assert.ok(digest('src/alpha.js'), 'before filtering the alpha pair groups')
   assert.ok(digest('src/beta.js'), 'before filtering the beta pair groups')
 

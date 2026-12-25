@@ -1,4 +1,4 @@
-// Adaptive reviewer profile for dsh-you-should-know.
+// Adaptive reviewer profile for dsh-double-take.
 //
 // This module is deliberately dependency-free and pure. It reads only the
 // already-filtered visible conversation messages (human user and visible

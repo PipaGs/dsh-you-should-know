@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createConfigHandlers, createEngine, createFetchHandlers, normalizeConfig } from '../lib/core.js'
 import { Config } from '../lib/index.js'
 
-const ROW_ID = 'you-should-know'
+const ROW_ID = 'double-take'
 
 /** An LLM double with a two-provider registry and metadata validation. */
 function catalogLlm(overrides = {}) {
@@ -68,11 +68,11 @@ function handlersFor(engine, options = {}) {
 }
 
 function get(handlers, method = 'GET') {
-  return handlers.config(new Request('http://127.0.0.1/api/dsh-you-should-know/config', { method }))
+  return handlers.config(new Request('http://127.0.0.1/api/dsh-double-take/config', { method }))
 }
 
 function post(handlers, body) {
-  return handlers.config(new Request('http://127.0.0.1/api/dsh-you-should-know/config', {
+  return handlers.config(new Request('http://127.0.0.1/api/dsh-double-take/config', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: typeof body === 'string' ? body : JSON.stringify(body),
@@ -145,7 +145,7 @@ test('HEAD config is bodyless and an unsupported method is 405 with allow', asyn
   assert.equal(head.status, 200)
   assert.equal(await head.text(), '')
 
-  const put = await handlers.config(new Request('http://127.0.0.1/api/dsh-you-should-know/config', { method: 'PUT' }))
+  const put = await handlers.config(new Request('http://127.0.0.1/api/dsh-double-take/config', { method: 'PUT' }))
   assert.equal(put.status, 405)
   assert.equal(put.headers.get('allow'), 'GET, HEAD, POST')
 })
@@ -372,7 +372,7 @@ test('the settings read carries the instructions while the status diagnostics ne
   const configText = await (await get(handlers)).text()
   assert.ok(configText.includes(secret), 'the settings form can render the editable text')
   const statusHandlers = createFetchHandlers(engine)
-  const statusResponse = await statusHandlers.status(new Request('http://127.0.0.1/api/dsh-you-should-know/status?sessionId=s1', { method: 'GET' }))
+  const statusResponse = await statusHandlers.status(new Request('http://127.0.0.1/api/dsh-double-take/status?sessionId=s1', { method: 'GET' }))
   const statusText = await statusResponse.text()
   assert.equal(statusText.includes(secret), false, 'status stays diagnostic only')
   assert.equal(JSON.parse(statusText).reviewerMode, 'custom')
@@ -433,8 +433,8 @@ test('the status and session routes never leak the custom reviewer prompt', asyn
   const secret = 'PRIVATE-CUSTOM-ROUTE-77'
   const { engine } = engineWith({ reviewerMode: 'custom', customReviewerPrompt: secret })
   const handlers = createFetchHandlers(engine)
-  const statusText = await (await handlers.status(new Request('http://127.0.0.1/api/dsh-you-should-know/status?sessionId=s1', { method: 'GET' }))).text()
-  const sessionText = await (await handlers.session(new Request('http://127.0.0.1/api/dsh-you-should-know/session?sessionId=s1', { method: 'GET' }))).text()
+  const statusText = await (await handlers.status(new Request('http://127.0.0.1/api/dsh-double-take/status?sessionId=s1', { method: 'GET' }))).text()
+  const sessionText = await (await handlers.session(new Request('http://127.0.0.1/api/dsh-double-take/session?sessionId=s1', { method: 'GET' }))).text()
   assert.equal(statusText.includes(secret), false)
   assert.equal(sessionText.includes(secret), false)
   assert.equal('customReviewerPrompt' in JSON.parse(statusText), false)

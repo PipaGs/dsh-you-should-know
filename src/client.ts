@@ -1,14 +1,14 @@
-// Browser half of dsh-you-should-know.
+// Browser half of dsh-double-take.
 //
 // Registered as a lazy CommonJS factory in the Web client's module table. It
 // renders three human-only surfaces and never writes to the conversation
-// transcript: the compact "You should know" note card above the composer, a
+// transcript: the compact "Double Take" note card above the composer, a
 // fetch-backed settings card in the Plugins settings page, and a compact
 // reviewer action in the conversation session header. It polls only the note
 // route, and only while the page is visible.
 
 window.__ModuleLoader__.load({
-  id: 'dsh-you-should-know',
+  id: 'dsh-double-take',
   factory(require) {
     // The host module table injects its own CommonJS `require`, which
     // `ModuleLoaderEntry` types as returning `unknown`. The DSH Web runtime
@@ -34,14 +34,14 @@ window.__ModuleLoader__.load({
     // The Desktop loads the app from the dsh-app://app/ origin and proxies
     // /api to the host. Document-relative URLs resolve against that origin
     // (dsh-app://app/api/...); an origin-root absolute path would not.
-    const NOTES_URL = 'api/dsh-you-should-know/notes'
-    const HISTORY_URL = 'api/dsh-you-should-know/history'
-    const DISMISS_URL = 'api/dsh-you-should-know/dismiss'
-    const CONFIG_URL = 'api/dsh-you-should-know/config'
-    const SESSION_URL = 'api/dsh-you-should-know/session'
-    const UPDATE_URL = 'api/dsh-you-should-know/update'
-    const EXPLAIN_URL = 'api/dsh-you-should-know/explain'
-    const SELF_CHECK_URL = 'api/dsh-you-should-know/self-check'
+    const NOTES_URL = 'api/dsh-double-take/notes'
+    const HISTORY_URL = 'api/dsh-double-take/history'
+    const DISMISS_URL = 'api/dsh-double-take/dismiss'
+    const CONFIG_URL = 'api/dsh-double-take/config'
+    const SESSION_URL = 'api/dsh-double-take/session'
+    const UPDATE_URL = 'api/dsh-double-take/update'
+    const EXPLAIN_URL = 'api/dsh-double-take/explain'
+    const SELF_CHECK_URL = 'api/dsh-double-take/self-check'
     // Matches the host's maxTrackedSessions so the page-lifetime memory cannot
     // outgrow the host table it mirrors.
     const MAX_RESOLVED_SESSIONS = 200
@@ -1134,7 +1134,7 @@ window.__ModuleLoader__.load({
         embedded ? 'div' : 'section',
         {
           role: embedded ? 'group' : 'note',
-          'aria-label': embedded ? 'Related note' : 'You should know',
+          'aria-label': embedded ? 'Related note' : 'Double Take',
           style: embedded
             ? {
                 display: 'flex',
@@ -1176,7 +1176,7 @@ window.__ModuleLoader__.load({
               color: accent,
               marginBottom: 2,
             },
-          }, critical ? 'You should know · critical' : 'You should know'),
+          }, critical ? 'Double Take · critical' : 'Double Take'),
           h('div', { dir: 'auto', style: { whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, stripControls(note.note)),
           provenance === '' ? null : h('div', {
             'aria-label': 'Provenance',
@@ -1956,7 +1956,7 @@ window.__ModuleLoader__.load({
           return h('section', {
             key: 'digest:' + group.path,
             role: 'note',
-            'aria-label': 'You should know',
+            'aria-label': 'Double Take',
             style: {
               boxSizing: 'border-box',
               width: '100%',
@@ -1975,7 +1975,7 @@ window.__ModuleLoader__.load({
           },
             h('div', {
               style: { fontWeight: 600, color: accent, marginBottom: 2 },
-            }, `You should know · ${group.notes.length} notes on ${group.path}`),
+            }, `Double Take · ${group.notes.length} notes on ${group.path}`),
             h('div', { style: { display: 'flex', flexDirection: 'column' } },
               group.notes.map((note) => h(NoteCard, { key: note.id, ...noteCardProps(note, true) }))))
         }),
@@ -2392,14 +2392,14 @@ window.__ModuleLoader__.load({
       const selfCheckHealthy = selfCheck !== null && selfCheck.healthy === true
 
       return h('section', { style: { padding: '4px 0', display: 'flex', flexDirection: 'column', gap: 2 } },
-        h('h3', { style: { margin: 0, fontSize: 14 } }, 'You Should Know'),
+        h('h3', { style: { margin: 0, fontSize: 14 } }, 'Double Take'),
         h('p', { style: { margin: '2px 0 0', fontSize: 12, opacity: 0.8 } }, description),
         h('fieldset', { disabled, style: { border: 'none', margin: '10px 0 0', padding: 0 } },
           h('legend', { style: { fontSize: 12, opacity: 0.8, padding: 0 } }, 'Reviewer route'),
           h('label', { style: { display: 'block', fontSize: 12 } },
             h('input', {
               type: 'radio',
-              name: 'you-should-know-mode',
+              name: 'double-take-mode',
               checked: form.mode === 'automatic',
               disabled,
               'aria-label': 'Automatic DeepSeek',
@@ -2409,7 +2409,7 @@ window.__ModuleLoader__.load({
           h('label', { style: { display: 'block', fontSize: 12 } },
             h('input', {
               type: 'radio',
-              name: 'you-should-know-mode',
+              name: 'double-take-mode',
               checked: form.mode === 'pinned',
               disabled,
               'aria-label': 'Pinned model',
@@ -2838,7 +2838,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      name: 'dsh-you-should-know',
+      name: 'dsh-double-take',
       // The connection service carries the reconnect signal every host-backed
       // surface refreshes on, so the host injects it alongside slots.
       inject: ['slots', 'connection'],
@@ -2854,7 +2854,7 @@ window.__ModuleLoader__.load({
         // source as copyable text instead of a dead link.
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock',
-          id: 'you-should-know',
+          id: 'double-take',
           order: 15,
           inject: (sessionId) => {
             const id = typeof sessionId === 'string' ? sessionId : ''
@@ -2881,7 +2881,7 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('plugins.bundle.config', function* () {
           yield ctx.slots.register({
             name: 'plugins.bundle.config',
-            key: 'dsh-you-should-know',
+            key: 'dsh-double-take',
             inject: () => ({}),
           }, YouShouldKnowSettings)
         })
@@ -2892,7 +2892,7 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('conversation.session.header.actions', function* () {
           yield ctx.slots.register({
             name: 'conversation.session.header.actions',
-            id: 'dsh-you-should-know',
+            id: 'dsh-double-take',
             inject: (sessionId) => ({ sessionId: typeof sessionId === 'string' ? sessionId : '' }),
           }, ReviewerSessionAction)
         })

@@ -719,18 +719,18 @@ test('notes handler answers with the session notes and rejects non-GET', async (
   const handlers = createRequestHandlers(engine)
 
   const ok = fakeResponse()
-  await handlers.notes({ method: 'GET', url: '/dsh-you-should-know/notes?sessionId=s1' }, ok)
+  await handlers.notes({ method: 'GET', url: '/dsh-double-take/notes?sessionId=s1' }, ok)
   assert.equal(ok.status, 200)
   assert.deepEqual(JSON.parse(ok.body), { ok: true, notes: [{ id: 's1:1', note: 'N', importance: 'high', createdAt: 7 }], historyCount: 1, noteCount: 1, criticalOnly: true })
   assert.equal(engine.calls.at(-1), 's1')
 
   const missing = fakeResponse()
-  await handlers.notes({ method: 'GET', url: '/dsh-you-should-know/notes' }, missing)
+  await handlers.notes({ method: 'GET', url: '/dsh-double-take/notes' }, missing)
   assert.deepEqual(JSON.parse(missing.body), { ok: true, notes: [{ id: 's1:1', note: 'N', importance: 'high', createdAt: 7 }], historyCount: 1, noteCount: 1, criticalOnly: true })
   assert.equal(engine.calls.at(-1), '')
 
   const rejected = fakeResponse()
-  await handlers.notes({ method: 'POST', url: '/dsh-you-should-know/notes' }, rejected)
+  await handlers.notes({ method: 'POST', url: '/dsh-double-take/notes' }, rejected)
   assert.equal(rejected.status, 405)
 })
 
@@ -795,22 +795,22 @@ test('history handler answers with the bounded history and rejects non-GET', asy
   const handlers = createRequestHandlers(engine)
 
   const ok = fakeResponse()
-  await handlers.history({ method: 'GET', url: '/dsh-you-should-know/history?sessionId=s1' }, ok)
+  await handlers.history({ method: 'GET', url: '/dsh-double-take/history?sessionId=s1' }, ok)
   assert.equal(ok.status, 200)
   assert.deepEqual(JSON.parse(ok.body), { ok: true, history: [entry] })
   assert.deepEqual(seen, ['s1'])
 
   const head = fakeResponse()
-  await handlers.history({ method: 'HEAD', url: '/dsh-you-should-know/history?sessionId=s1' }, head)
+  await handlers.history({ method: 'HEAD', url: '/dsh-double-take/history?sessionId=s1' }, head)
   assert.equal(head.status, 200)
   assert.equal(head.body, '')
 
   const rejected = fakeResponse()
-  await handlers.history({ method: 'POST', url: '/dsh-you-should-know/history' }, rejected)
+  await handlers.history({ method: 'POST', url: '/dsh-double-take/history' }, rejected)
   assert.equal(rejected.status, 405)
 
   const foreign = fakeResponse()
-  await handlers.history({ method: 'GET', url: '/dsh-you-should-know/history?sessionId=s1', headers: { origin: 'https://evil.example', host: '127.0.0.1:3080' } }, foreign)
+  await handlers.history({ method: 'GET', url: '/dsh-double-take/history?sessionId=s1', headers: { origin: 'https://evil.example', host: '127.0.0.1:3080' } }, foreign)
   assert.equal(foreign.status, 403, 'history rejects a foreign Origin')
 })
 
@@ -866,7 +866,7 @@ test('notes and dismiss reject a foreign Origin', async () => {
 
   const foreignOrigin = { origin: 'https://evil.example', host: '127.0.0.1:3080' }
   const rejectedNotes = fakeResponse()
-  await handlers.notes({ method: 'GET', url: '/dsh-you-should-know/notes?sessionId=s1', headers: foreignOrigin }, rejectedNotes)
+  await handlers.notes({ method: 'GET', url: '/dsh-double-take/notes?sessionId=s1', headers: foreignOrigin }, rejectedNotes)
   assert.equal(rejectedNotes.status, 403)
 
   const rejectedDismiss = fakeResponse()
@@ -875,7 +875,7 @@ test('notes and dismiss reject a foreign Origin', async () => {
 
   const sameOrigin = { origin: 'http://127.0.0.1:3080', host: '127.0.0.1:3080' }
   const accepted = fakeResponse()
-  await handlers.notes({ method: 'GET', url: '/dsh-you-should-know/notes?sessionId=s1', headers: sameOrigin }, accepted)
+  await handlers.notes({ method: 'GET', url: '/dsh-double-take/notes?sessionId=s1', headers: sameOrigin }, accepted)
   assert.equal(accepted.status, 200)
   assert.deepEqual(seen, [['notes', 's1']])
 })
@@ -884,7 +884,7 @@ test('a HEAD notes request answers without a body', async () => {
   const engine = { notes: () => [{ id: 's1:1', note: 'N', importance: 'high', createdAt: 1 }], historyCount: () => 0, dismiss: () => false, ruleProposal: () => null, status: () => ({ session: null }), config: () => ({ criticalOnly: false }) }
   const handlers = createRequestHandlers(engine)
   const response = fakeResponse()
-  await handlers.notes({ method: 'HEAD', url: '/dsh-you-should-know/notes?sessionId=s1' }, response)
+  await handlers.notes({ method: 'HEAD', url: '/dsh-double-take/notes?sessionId=s1' }, response)
   assert.equal(response.status, 200)
   assert.equal(response.body, '')
 })
@@ -908,18 +908,18 @@ test('status handler answers with a bounded snapshot and rejects non-GET', async
   const handlers = createRequestHandlers(engine)
 
   const ok = fakeResponse()
-  await handlers.status({ method: 'GET', url: '/dsh-you-should-know/status?sessionId=s1' }, ok)
+  await handlers.status({ method: 'GET', url: '/dsh-double-take/status?sessionId=s1' }, ok)
   assert.equal(ok.status, 200)
   assert.deepEqual(JSON.parse(ok.body), { ok: true, ...snapshot })
   assert.deepEqual(seen, ['s1'])
 
   const missing = fakeResponse()
-  await handlers.status({ method: 'GET', url: '/dsh-you-should-know/status' }, missing)
+  await handlers.status({ method: 'GET', url: '/dsh-double-take/status' }, missing)
   assert.deepEqual(JSON.parse(missing.body), { ok: true, ...snapshot })
   assert.deepEqual(seen, ['s1', ''])
 
   const rejected = fakeResponse()
-  await handlers.status({ method: 'POST', url: '/dsh-you-should-know/status' }, rejected)
+  await handlers.status({ method: 'POST', url: '/dsh-double-take/status' }, rejected)
   assert.equal(rejected.status, 405)
   assert.deepEqual(seen, ['s1', ''])
 })
@@ -932,7 +932,7 @@ test('a HEAD status request answers without a body', async () => {
   }
   const handlers = createRequestHandlers(engine)
   const response = fakeResponse()
-  await handlers.status({ method: 'HEAD', url: '/dsh-you-should-know/status?sessionId=s1' }, response)
+  await handlers.status({ method: 'HEAD', url: '/dsh-double-take/status?sessionId=s1' }, response)
   assert.equal(response.status, 200)
   assert.equal(response.body, '')
 })
@@ -950,13 +950,13 @@ test('status rejects a foreign Origin', async () => {
   const handlers = createRequestHandlers(engine)
   const foreign = { origin: 'https://evil.example', host: '127.0.0.1:3080' }
   const rejected = fakeResponse()
-  await handlers.status({ method: 'GET', url: '/dsh-you-should-know/status?sessionId=s1', headers: foreign }, rejected)
+  await handlers.status({ method: 'GET', url: '/dsh-double-take/status?sessionId=s1', headers: foreign }, rejected)
   assert.equal(rejected.status, 403)
   assert.deepEqual(calls, [], 'a foreign origin never reaches the engine')
 
   const sameOrigin = { origin: 'http://127.0.0.1:3080', host: '127.0.0.1:3080' }
   const accepted = fakeResponse()
-  await handlers.status({ method: 'GET', url: '/dsh-you-should-know/status?sessionId=s1', headers: sameOrigin }, accepted)
+  await handlers.status({ method: 'GET', url: '/dsh-double-take/status?sessionId=s1', headers: sameOrigin }, accepted)
   assert.equal(accepted.status, 200)
   assert.deepEqual(calls, ['s1'])
 })
@@ -973,7 +973,7 @@ test('an overlong session id reads no session state on the status route', async 
   }
   const handlers = createRequestHandlers(engine)
   const query = 'x'.repeat(201)
-  await handlers.status({ method: 'GET', url: `/dsh-you-should-know/status?sessionId=${query}` }, fakeResponse())
+  await handlers.status({ method: 'GET', url: `/dsh-double-take/status?sessionId=${query}` }, fakeResponse())
   assert.deepEqual(calls, [''])
 })
 
@@ -994,7 +994,7 @@ test('an overlong or non-string session id reads nothing', async () => {
   }
   const handlers = createRequestHandlers(engine)
   const query = 'x'.repeat(201)
-  await handlers.notes({ method: 'GET', url: `/dsh-you-should-know/notes?sessionId=${query}` }, fakeResponse())
+  await handlers.notes({ method: 'GET', url: `/dsh-double-take/notes?sessionId=${query}` }, fakeResponse())
   assert.deepEqual(calls, [''])
 })
 
@@ -1031,18 +1031,18 @@ test('fetch notes handler answers a Request with a no-store Response and rejects
   }
   const handlers = createFetchHandlers(engine)
 
-  const response = await handlers.notes(new Request('http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=s1', { method: 'GET' }))
+  const response = await handlers.notes(new Request('http://127.0.0.1/api/dsh-double-take/notes?sessionId=s1', { method: 'GET' }))
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('cache-control'), 'no-store')
   assert.match(response.headers.get('content-type'), /application\/json/)
   assert.deepEqual(await response.json(), { ok: true, notes: [{ id: 's1:1', note: 'N', importance: 'high', createdAt: 7 }], historyCount: 1, noteCount: 1, criticalOnly: true })
   assert.deepEqual(calls, ['s1'])
 
-  const head = await handlers.notes(new Request('http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=s1', { method: 'HEAD' }))
+  const head = await handlers.notes(new Request('http://127.0.0.1/api/dsh-double-take/notes?sessionId=s1', { method: 'HEAD' }))
   assert.equal(head.status, 200)
   assert.equal(await head.text(), '', 'a HEAD answer is bodyless')
 
-  const rejected = await handlers.notes(new Request('http://127.0.0.1/api/dsh-you-should-know/notes', { method: 'PUT' }))
+  const rejected = await handlers.notes(new Request('http://127.0.0.1/api/dsh-double-take/notes', { method: 'PUT' }))
   assert.equal(rejected.status, 405)
   assert.equal(rejected.headers.get('allow'), 'GET, HEAD')
 })
@@ -1058,7 +1058,7 @@ test('fetch dismiss handler reads a bounded JSON body and rejects invalid input'
   }
   const handlers = createFetchHandlers(engine)
 
-  const response = await handlers.dismiss(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+  const response = await handlers.dismiss(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ sessionId: 's1', noteId: 's1:2' }),
@@ -1068,16 +1068,16 @@ test('fetch dismiss handler reads a bounded JSON body and rejects invalid input'
   assert.deepEqual(await response.json(), { ok: true, dismissed: true })
   assert.deepEqual(seen, [['s1', 's1:2']])
 
-  const malformed = await handlers.dismiss(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', { method: 'POST', body: '{not json' }))
+  const malformed = await handlers.dismiss(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', { method: 'POST', body: '{not json' }))
   assert.equal(malformed.status, 400)
 
-  const oversized = await handlers.dismiss(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+  const oversized = await handlers.dismiss(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', {
     method: 'POST',
     body: JSON.stringify({ sessionId: 's1', noteId: 'x'.repeat(LIMITS.maxBodyChars + 100) }),
   }))
   assert.equal(oversized.status, 400, 'the plugin enforces its own small body bound')
 
-  const missing = await handlers.dismiss(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', { method: 'POST' }))
+  const missing = await handlers.dismiss(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', { method: 'POST' }))
   assert.equal(missing.status, 400)
 })
 
@@ -1095,18 +1095,18 @@ test('fetch history handler answers a Request with a no-store Response and rejec
   }
   const handlers = createFetchHandlers(engine)
 
-  const response = await handlers.history(new Request('http://127.0.0.1/api/dsh-you-should-know/history?sessionId=s1', { method: 'GET' }))
+  const response = await handlers.history(new Request('http://127.0.0.1/api/dsh-double-take/history?sessionId=s1', { method: 'GET' }))
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('cache-control'), 'no-store')
   assert.match(response.headers.get('content-type'), /application\/json/)
   assert.deepEqual(await response.json(), { ok: true, history: [entry] })
   assert.deepEqual(calls, ['s1'])
 
-  const head = await handlers.history(new Request('http://127.0.0.1/api/dsh-you-should-know/history?sessionId=s1', { method: 'HEAD' }))
+  const head = await handlers.history(new Request('http://127.0.0.1/api/dsh-double-take/history?sessionId=s1', { method: 'HEAD' }))
   assert.equal(head.status, 200)
   assert.equal(await head.text(), '', 'a HEAD answer is bodyless')
 
-  const rejected = await handlers.history(new Request('http://127.0.0.1/api/dsh-you-should-know/history', { method: 'DELETE' }))
+  const rejected = await handlers.history(new Request('http://127.0.0.1/api/dsh-double-take/history', { method: 'DELETE' }))
   assert.equal(rejected.status, 405)
   assert.equal(rejected.headers.get('allow'), 'GET, HEAD')
 })
@@ -1126,7 +1126,7 @@ test('fetch dismiss handler accepts an exact resolution action and rejects an un
   }
   const handlers = createFetchHandlers(engine)
 
-  const response = await handlers.dismiss(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+  const response = await handlers.dismiss(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ sessionId: 's1', noteId: 's1:2', action: 'dismissed' }),
@@ -1135,7 +1135,7 @@ test('fetch dismiss handler accepts an exact resolution action and rejects an un
   assert.deepEqual(await response.json(), { ok: true, resolved: true, resolution: 'dismissed' })
   assert.deepEqual(seen, [['s1', 's1:2', 'dismissed']])
 
-  const invalid = await handlers.dismiss(new Request('http://127.0.0.1/api/dsh-you-should-know/dismiss', {
+  const invalid = await handlers.dismiss(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ sessionId: 's1', noteId: 's1:2', action: 42 }),
@@ -1164,18 +1164,18 @@ test('fetch status handler answers a bounded snapshot and rejects non-GET withou
   }
   const handlers = createFetchHandlers(engine)
 
-  const response = await handlers.status(new Request('http://127.0.0.1/api/dsh-you-should-know/status?sessionId=s1', { method: 'GET' }))
+  const response = await handlers.status(new Request('http://127.0.0.1/api/dsh-double-take/status?sessionId=s1', { method: 'GET' }))
   assert.equal(response.status, 200)
   const text = await response.text()
   assert.deepEqual(JSON.parse(text), { ok: true, ...snapshot })
   assert.equal(text.includes(secret), false, 'the status answer never leaks note text')
   assert.deepEqual(seen, ['s1'])
 
-  const head = await handlers.status(new Request('http://127.0.0.1/api/dsh-you-should-know/status?sessionId=s1', { method: 'HEAD' }))
+  const head = await handlers.status(new Request('http://127.0.0.1/api/dsh-double-take/status?sessionId=s1', { method: 'HEAD' }))
   assert.equal(head.status, 200)
   assert.equal(await head.text(), '', 'a HEAD answer is bodyless')
 
-  const rejected = await handlers.status(new Request('http://127.0.0.1/api/dsh-you-should-know/status', { method: 'DELETE' }))
+  const rejected = await handlers.status(new Request('http://127.0.0.1/api/dsh-double-take/status', { method: 'DELETE' }))
   assert.equal(rejected.status, 405)
 })
 
@@ -1195,10 +1195,10 @@ test('fetch handlers bound the session id and fail quiet instead of throwing', a
   }
   const handlers = createFetchHandlers(engine)
 
-  await handlers.notes(new Request(`http://127.0.0.1/api/dsh-you-should-know/notes?sessionId=${'x'.repeat(201)}`, { method: 'GET' }))
+  await handlers.notes(new Request(`http://127.0.0.1/api/dsh-double-take/notes?sessionId=${'x'.repeat(201)}`, { method: 'GET' }))
   assert.deepEqual(calls, [''], 'an overlong session id reads nothing')
 
-  const failed = await handlers.status(new Request('http://127.0.0.1/api/dsh-you-should-know/status?sessionId=s1', { method: 'GET' }))
+  const failed = await handlers.status(new Request('http://127.0.0.1/api/dsh-double-take/status?sessionId=s1', { method: 'GET' }))
   assert.equal(failed.status, 500)
   assert.deepEqual(await failed.json(), { ok: false, error: 'internal' })
 })

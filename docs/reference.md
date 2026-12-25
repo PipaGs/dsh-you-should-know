@@ -1,6 +1,6 @@
 # Reference
 
-Deep contracts behind [dsh-you-should-know](../README.md). The README covers purpose, install, and everyday use; this file covers the exact reviewer contract, route schemas, runtime behavior, update checker internals, limitations, and test coverage.
+Deep contracts behind [dsh-double-take](../README.md). The README covers purpose, install, and everyday use; this file covers the exact reviewer contract, route schemas, runtime behavior, update checker internals, limitations, and test coverage.
 
 ## Gates
 
@@ -106,7 +106,7 @@ When one repeatable reason (`other` never proposes) reaches three recorded dismi
 - a sliding one-hour budget of at most `maxReviewerCallsPerHour` reviewer calls (default `8`, range 1-60). The budget is checked before any provider work, so a skipped review makes no model call, and the status snapshot reports the used and remaining counts;
 - a quiet streak that grows by one for every consecutive null or suppressed verdict (`silent`, `duplicate`, `suppressed`). The effective cooldown is `cooldownTurns` multiplied by `min(quietStreak + 1, 4)`, so a run of unhelpful reviews spaces the reviewer out deterministically while the cap bounds it. A useful emitted finding, **Thanks**, or a successful **Add to chat** resets the streak; **Knew it** does not. A first manual dismissal within 30 seconds of the note's creation also increments the streak; a later dismissal leaves it unchanged, and a reason annotation never affects it.
 
-**Explain.** The `POST /api/dsh-you-should-know/explain` route performs one separate bounded call on the session's effective reviewer route, using the same session/global route resolution and the same effective language. It receives the stored finding, the already-approved visible excerpt, the note's bounded evidence capsule, and its delivery-time provenance snapshot (`mode`, `kind`, `instructionsApplied` true when trimmed additional instructions were nonblank, and `customPromptApplied` true only when the effective mode was `custom` and the trimmed `customReviewerPrompt` was nonblank), and returns one JSON object `{"explanation": "..."}` capped at 1200 characters. A success is cached on the note (and therefore in History); a repeated request returns the cache; a concurrent request shares the in-flight call; and any provider, timeout, or parser failure is fail-quiet and retryable, leaving the finding active. Explain never resolves the note, never appends to the session, and never injects, steers, follows up, or sends anything to the primary agent. Explain attempts are charged against a separate sliding one-hour counter with the same `maxReviewerCallsPerHour` cap, so a never-succeeding explanation cannot be retried without bound; a rate-limited attempt makes no provider call and is reported fail-quiet.
+**Explain.** The `POST /api/dsh-double-take/explain` route performs one separate bounded call on the session's effective reviewer route, using the same session/global route resolution and the same effective language. It receives the stored finding, the already-approved visible excerpt, the note's bounded evidence capsule, and its delivery-time provenance snapshot (`mode`, `kind`, `instructionsApplied` true when trimmed additional instructions were nonblank, and `customPromptApplied` true only when the effective mode was `custom` and the trimmed `customReviewerPrompt` was nonblank), and returns one JSON object `{"explanation": "..."}` capped at 1200 characters. A success is cached on the note (and therefore in History); a repeated request returns the cache; a concurrent request shares the in-flight call; and any provider, timeout, or parser failure is fail-quiet and retryable, leaving the finding active. Explain never resolves the note, never appends to the session, and never injects, steers, follows up, or sends anything to the primary agent. Explain attempts are charged against a separate sliding one-hour counter with the same `maxReviewerCallsPerHour` cap, so a never-succeeding explanation cannot be retried without bound; a rate-limited attempt makes no provider call and is reported fail-quiet.
 
 **Output language.** The effective human-facing language follows this priority:
 
@@ -122,10 +122,10 @@ The note card and history set `dir="auto"` on human note and explanation text, s
 
 ### Status route
 
-The plugin also exposes a read-only `GET`/`HEAD /api/dsh-you-should-know/status?sessionId=<id>` route on the connection transport so you can prove the reviewer is working without reading any conversation text. Read it from the page the GUI already authenticated, for example from the browser console:
+The plugin also exposes a read-only `GET`/`HEAD /api/dsh-double-take/status?sessionId=<id>` route on the connection transport so you can prove the reviewer is working without reading any conversation text. Read it from the page the GUI already authenticated, for example from the browser console:
 
 ```js
-await (await fetch('api/dsh-you-should-know/status?sessionId=<session-id>')).json()
+await (await fetch('api/dsh-double-take/status?sessionId=<session-id>')).json()
 ```
 
 It returns bounded JSON:
@@ -210,7 +210,7 @@ When it is off, `session.recentChecks` is absent; the key is never an empty arra
 
 ### Self-check route
 
-The supported way to verify the live plugin is the **Run self-check** control in **Settings -> Plugins -> You Should Know -> Diagnostics**. It calls the read-only `GET`/`HEAD /api/dsh-you-should-know/self-check` route through the same connection Fetch carrier and browser session as every other plugin route, and it reports the running plugin version, the installed package version, the aggregate runtime status, the effective reviewer mode, the registered route names, the feature flags, and the bounded update state. It reads no conversation text and handles no token itself.
+The supported way to verify the live plugin is the **Run self-check** control in **Settings -> Plugins -> Double Take -> Diagnostics**. It calls the read-only `GET`/`HEAD /api/dsh-double-take/self-check` route through the same connection Fetch carrier and browser session as every other plugin route, and it reports the running plugin version, the installed package version, the aggregate runtime status, the effective reviewer mode, the registered route names, the feature flags, and the bounded update state. It reads no conversation text and handles no token itself.
 
 A healthy result shows the running plugin version and the enabled capabilities. When the route reports `healthy: false`, the card shows **Not healthy** with the reason it can state from the bounded payload: the reviewer is not configured, a named route has no handler, or the aggregate runtime status is not `idle`/`reviewing`. When the installed package version differs from the running module version, the card shows **Restart required**. When either version cannot be read, it says the comparison is unavailable instead of guessing.
 
@@ -222,14 +222,14 @@ The self-check route answers only from in-process state and returns bounded JSON
   "authTransport": "host-authenticated-connection",
   "healthy": true,
   "configured": true,
-  "pluginVersion": "0.7.0",
-  "runtimeVersion": "0.7.0",
-  "installedVersion": "0.7.0",
+  "pluginVersion": "0.8.0",
+  "runtimeVersion": "0.8.0",
+  "installedVersion": "0.8.0",
   "runtimeStatus": "idle",
   "reviewerMode": "balanced",
   "routes": [{ "name": "self-check", "methods": ["GET", "HEAD"], "registered": true }],
   "capabilities": { "feedback": true, "explain": true, "evidence": true, "episodeTrigger": true, "adaptiveBudget": true, "updateChecker": true, "recentCheckDiagnostics": false },
-  "update": { "currentVersion": "0.7.0", "latestVersion": "", "latestTag": "", "installSpec": "", "source": "git-tags", "updateAvailable": false, "dismissed": false, "autoCheckUpdates": true, "updateBehavior": "ask-before-update", "automaticSupported": false, "lastAutoCheckDate": "", "lastCheckedAt": null, "lastResult": null }
+  "update": { "currentVersion": "0.8.0", "latestVersion": "", "latestTag": "", "installSpec": "", "source": "git-tags", "updateAvailable": false, "dismissed": false, "autoCheckUpdates": true, "updateBehavior": "ask-before-update", "automaticSupported": false, "lastAutoCheckDate": "", "lastCheckedAt": null, "lastResult": null }
 }
 ```
 
@@ -277,9 +277,9 @@ The plugin can tell you when a newer release exists. It **checks**; it does not 
 3. A failed automatic check (a nonzero `git` exit, a signal or timeout, a truncated or oversized listing, malformed output, or a listing with no stable tag) does **not** stamp the day, so the next startup retries that same day. It never retries in a tight loop.
 4. A manual **Check for updates** bypasses the once-per-day guard and can run at any time.
 
-Only a successful automatic check records the local date. The preference and the tiny state (the last successful local date, the last seen release tag, a dismissal, and the update behavior) persist in the same `you-should-know` plugin row through the host settings service. Nothing is kept in browser storage.
+Only a successful automatic check records the local date. The preference and the tiny state (the last successful local date, the last seen release tag, a dismissal, and the update behavior) persist in the same `double-take` plugin row through the host settings service. Nothing is kept in browser storage.
 
-**Release source.** The check discovers tags from the public Git repository with one fixed-shape, read-only command, `git ls-remote --tags --refs https://github.com/PipaGs/dsh-you-should-know.git`, run through the host's documented public `ctx.shell` seam. The command is a compile-time literal: no user input, version, branch, or repository value is ever interpolated into it, it lists tag refs only, and a direct seam caller receives the deployment sandbox policy. The repository URL is a trusted constant, the process environment disables the interactive credential prompt, and the command carries no cookie, token, or Authorization header. Only a stable `vMAJOR.MINOR.PATCH` tag is accepted; a prerelease, build suffix, branch name, or malformed tag is ignored, and an equal or older version is not an update. The listing is bounded in bytes and lines and parsed strictly: a malformed line rejects the whole listing instead of guessing, the command has a 10-second timeout, and truncated output is refused. Any bad result fails quietly. This path deliberately does not use the public GitHub Releases API, because the web fetch seam can be unreachable where `git ls-remote` still works.
+**Release source.** The check discovers tags from the public Git repository with one fixed-shape, read-only command, `git ls-remote --tags --refs https://github.com/PipaGs/dsh-double-take.git`, run through the host's documented public `ctx.shell` seam. The command is a compile-time literal: no user input, version, branch, or repository value is ever interpolated into it, it lists tag refs only, and a direct seam caller receives the deployment sandbox policy. The repository URL is a trusted constant, the process environment disables the interactive credential prompt, and the command carries no cookie, token, or Authorization header. Only a stable `vMAJOR.MINOR.PATCH` tag is accepted; a prerelease, build suffix, branch name, or malformed tag is ignored, and an equal or older version is not an update. The listing is bounded in bytes and lines and parsed strictly: a malformed line rejects the whole listing instead of guessing, the command has a 10-second timeout, and truncated output is refused. Any bad result fails quietly. This path deliberately does not use the public GitHub Releases API, because the web fetch seam can be unreachable where `git ls-remote` still works.
 
 **Privacy.** The command carries no user data: no conversation text, note, custom reviewer prompt, session id, provider or model id, or other plugin state. It is a single anonymous read of a public repository's tags, and the process is spawned under the deployment sandbox policy.
 
@@ -291,7 +291,7 @@ Only a successful automatic check records the local date. The preference and the
 | **Ask before update** | Supported as a notice. This DSH version exposes no approved plugin update API that a plugin may call without bypassing human approval, so it degrades to **Notify only** and asks you to install through the Plugins flow. |
 | **Automatic** | Not available. Automatic installation is not supported by this DSH version, so the preference is stored for a future compatible DSH but nothing is installed; no package manager, profile file, or internal install service is ever used, and the only command the plugin ever runs is the fixed read-only tag listing. |
 
-**Installing a found release.** The plugin never installs, upgrades, or mutates an installation. The exact address is `github:PipaGs/dsh-you-should-know#vX.Y.Z`. Install it through the Plugins settings (the **Add plugin** dialog or the profile dependency), then **restart DSH Desktop** so the new generation of the committed, generated `lib/**/*.js` loads. Dismissing a version hides its notice for that version only; a newer release surfaces again.
+**Installing a found release.** The plugin never installs, upgrades, or mutates an installation. The exact address is `github:PipaGs/dsh-double-take#vX.Y.Z`. Install it through the Plugins settings (the **Add plugin** dialog or the profile dependency), then **restart DSH Desktop** so the new generation of the committed, generated `lib/**/*.js` loads. Dismissing a version hides its notice for that version only; a newer release surfaces again.
 
 | Key | Default | Validation | Meaning |
 |---|---|---|---|
@@ -302,13 +302,13 @@ Only a successful automatic check records the local date. The preference and the
 | `dismissedUpdateVersion` | empty | stable `vX.Y.Z` tag | The version whose notice the human dismissed. |
 | `topicMemory` | empty | JSON string, at most 8192 characters | Durable settings-row field, not a reviewer config key: format version 1 with up to 64 `knew_it` topic records and up to 128 exact-repeat seen hashes. Each topic record stores up to 64 normalized lowercase word tokens from a note the user acknowledged with `knew_it` (the non-ASCII fallback may retain punctuation); these words are reconstructable from the blob and can reveal the acknowledged note body, and no full note text or excerpt is stored. Each seen hash is an 8-character deterministic FNV-1a hash of an exact dedupe key. It survives restarts and is preserved across automatic settings saves; a corrupt, unknown-version, or oversized value resets to empty, and clearing or replacing the row without it forgets it. |
 
-`topicMemory` is the only durable feedback state. It lives in the plugin's `you-should-know` settings row, is independent of session disposal, and stores no full note text or excerpt, source path, capsule, or conversation text. Notes themselves remain in-memory only.
+`topicMemory` is the only durable feedback state. It lives in the plugin's `double-take` settings row, is independent of session disposal, and stores no full note text or excerpt, source path, capsule, or conversation text. Notes themselves remain in-memory only.
 
 ## Install attribution and route discovery
 
-Because the `lib/**/*.js` emitted from the TypeScript sources under `src/` is committed, installation needs no source build and runs no `prepare` or `install` hook. A bare `github:PipaGs/dsh-you-should-know` address is resolved by pnpm and saved as that same value every time. The Desktop plugin manager learns which package an install produced by diffing the profile's dependencies before and after pnpm runs, and falls back to matching the typed address against a package name. A bare default-branch address changes nothing on the second run, and that fallback does not understand a Git address, so the manager reports that the installed package could not be told from the dependency change. A ref-pinned address is saved verbatim, so each install and upgrade is attributed to `dsh-you-should-know`.
+Because the `lib/**/*.js` emitted from the TypeScript sources under `src/` is committed, installation needs no source build and runs no `prepare` or `install` hook. A bare `github:PipaGs/dsh-double-take` address is resolved by pnpm and saved as that same value every time. The Desktop plugin manager learns which package an install produced by diffing the profile's dependencies before and after pnpm runs, and falls back to matching the typed address against a package name. A bare default-branch address changes nothing on the second run, and that fallback does not understand a Git address, so the manager reports that the installed package could not be told from the dependency change. A ref-pinned address is saved verbatim, so each install and upgrade is attributed to `dsh-double-take`.
 
-The bundle contributes one row, `you-should-know`, with the reviewer route left automatic. Both `provider` and `model` are optional and default to **automatic**. The plugin resolves the automatic route from the live registry without making a model call:
+The bundle contributes one row, `double-take`, with the reviewer route left automatic. Both `provider` and `model` are optional and default to **automatic**. The plugin resolves the automatic route from the live registry without making a model call:
 
 1. It lists the registered provider routes and keeps the DeepSeek family (`deepseek`, `deepseek-official`, `deepseek-account`, then any other `deepseek*` route).
 2. It reads each route's own model catalog and ranks the candidates by cost: the exact `deepseek`/`deepseek-chat` pair wins where it resolves, otherwise the cheapest stable chat/flash model any DeepSeek route advertises (`deepseek-chat`, then `deepseek-flash`, avoiding reasoning/pro models), with the provider order above only breaking ties.
@@ -317,7 +317,7 @@ The bundle contributes one row, `you-should-know`, with the reviewer route left 
 
 Setting **both** `provider` and `model` to nonblank strings is an exact override: the pair is used verbatim for any registered route, with no allowlist and no fallback. Setting **only one** of the two pins that half and resolves the other automatically. Setting **either** to an empty string disables the reviewer entirely.
 
-The bundled row pins no route, so any example config is only a template. A patch replaces the **whole** config of the row it matches, so restate every key you want to keep. Place one `- id: you-should-know` entry in `$DSH_HOME/profiles/<profile>/cordis.patch.yml` (or a `--patch` overlay); do **not** add a second `insert` for the same id, or the row would be composed twice.
+The bundled row pins no route, so any example config is only a template. A patch replaces the **whole** config of the row it matches, so restate every key you want to keep. Place one `- id: double-take` entry in `$DSH_HOME/profiles/<profile>/cordis.patch.yml` (or a `--patch` overlay); do **not** add a second `insert` for the same id, or the row would be composed twice.
 
 Only the model's *availability in the profile* is required: if the route is missing or the credential is not configured, the reviewer call fails quietly and no note is shown. Declaring a model here does not make it available; it only selects it.
 

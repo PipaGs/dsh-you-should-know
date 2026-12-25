@@ -2,8 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 
-const REPO = 'PipaGs/dsh-you-should-know'
-const NAME = 'dsh-you-should-know'
+const REPO = 'PipaGs/dsh-double-take'
+const NAME = 'dsh-double-take'
 const BARE = `github:${REPO}`
 const REPO_URL = `https://github.com/${REPO}`
 

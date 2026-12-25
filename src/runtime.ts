@@ -1,4 +1,4 @@
-// Host/runtime foundation for dsh-you-should-know.
+// Host/runtime foundation for dsh-double-take.
 //
 // This module is deliberately dependency-free: the plugin must load from a
 // plain "github:" install with no build step and no runtime imports. It owns

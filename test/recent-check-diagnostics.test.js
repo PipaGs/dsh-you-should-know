@@ -144,7 +144,7 @@ function settingsDouble() {
 }
 
 function configRequest(method, body) {
-  return new Request('http://127.0.0.1/api/dsh-you-should-know/config', {
+  return new Request('http://127.0.0.1/api/dsh-double-take/config', {
     method,
     ...(body === undefined
       ? {}
@@ -153,7 +153,7 @@ function configRequest(method, body) {
 }
 
 function statusRequest(sessionId) {
-  return new Request(`http://127.0.0.1/api/dsh-you-should-know/status?sessionId=${sessionId}`, { method: 'GET' })
+  return new Request(`http://127.0.0.1/api/dsh-double-take/status?sessionId=${sessionId}`, { method: 'GET' })
 }
 
 function selfCheckPayload(diagnostics) {
@@ -498,13 +498,13 @@ test('the plugin serves the opt-in history and capability over its routes', asyn
   listener(session, session.lastEvent)
   await settle()
 
-  const statusRoute = enabled.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/status')
+  const statusRoute = enabled.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/status')
   const statusBody = await (await statusRoute.fetch(statusRequest('s-plugin'))).json()
   assert.deepEqual(statusBody.session.recentChecks.map((record) => record.outcome), ['noted'])
   assert.equal(JSON.stringify(statusBody).includes(secret), false)
 
-  const selfCheckRoute = enabled.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/self-check')
-  const selfCheck = await (await selfCheckRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/self-check', { method: 'GET' }))).json()
+  const selfCheckRoute = enabled.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/self-check')
+  const selfCheck = await (await selfCheckRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/self-check', { method: 'GET' }))).json()
   assert.equal(selfCheck.capabilities.recentCheckDiagnostics, true)
   assert.equal(JSON.stringify(selfCheck).includes(secret), false)
   enabled.disposeAll()
@@ -516,12 +516,12 @@ test('the plugin serves the opt-in history and capability over its routes', asyn
   off.listeners[0].listener(offSession, offSession.lastEvent)
   await settle()
 
-  const offStatusRoute = off.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/status')
+  const offStatusRoute = off.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/status')
   const offBody = await (await offStatusRoute.fetch(statusRequest('s-plugin-off'))).json()
   assert.equal('recentChecks' in offBody.session, false)
   assert.equal(JSON.stringify(offBody).includes(secret), false)
-  const offSelfCheckRoute = off.fetchRoutes.find((route) => route.path === '/api/dsh-you-should-know/self-check')
-  const offSelfCheck = await (await offSelfCheckRoute.fetch(new Request('http://127.0.0.1/api/dsh-you-should-know/self-check', { method: 'GET' }))).json()
+  const offSelfCheckRoute = off.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/self-check')
+  const offSelfCheck = await (await offSelfCheckRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/self-check', { method: 'GET' }))).json()
   assert.equal(offSelfCheck.capabilities.recentCheckDiagnostics, false)
   off.disposeAll()
 })
