@@ -12,6 +12,8 @@
 // the module never reaches into agent APIs and is testable with "node --test"
 // and nothing else.
 
+import type { CallMeter } from './metrics.js'
+
 /** Internal safety budgets. Not user-configurable. */
 export const RUNTIME_LIMITS = Object.freeze({
   /** Hard per-session ceiling on queued reviews; the newest overflow is dropped. */
@@ -121,6 +123,8 @@ export interface RuntimeOptions {
   retryDelayMs?: number
   maxReplyChars?: number
   transportDropFlushThreshold?: number
+  /** Optional factory invoked immediately before each model stream call; its meter measures that call. */
+  beginCall?: () => CallMeter
 }
 
 /** One queued review plus the resolver of the promise enqueue() returned. */
@@ -304,6 +308,8 @@ function closeIterator(iterator: unknown): void {
  * @param options.clearTimer - timer cancel function (injectable for tests).
  * @param options.maxQueued, options.deadlineMs, options.retryDelayMs,
  *   options.maxReplyChars - budget overrides, mainly for tests.
+ * @param options.beginCall - optional meter factory invoked once before each
+ *   model stream call.
  */
 export function createRuntime(options: RuntimeOptions = {}) {
   const {
@@ -316,6 +322,7 @@ export function createRuntime(options: RuntimeOptions = {}) {
     setTimer = (fn, ms) => setTimeout(fn, ms),
     clearTimer = (handle) => clearTimeout(handle),
   } = options
+  const beginCall = typeof options.beginCall === 'function' ? options.beginCall : undefined
   const maxQueued = isPositiveInteger(options.maxQueued) ? options.maxQueued : RUNTIME_LIMITS.maxQueued
   const deadlineMs = isPositiveFinite(options.deadlineMs) ? options.deadlineMs : RUNTIME_LIMITS.deadlineMs
   const retryDelayMs = isNonNegativeFinite(options.retryDelayMs) ? options.retryDelayMs : RUNTIME_LIMITS.retryDelayMs
@@ -491,76 +498,124 @@ export function createRuntime(options: RuntimeOptions = {}) {
     if (disposed || controller.signal.aborted) return { kind: 'failure', failure: { message: 'aborted', code: 'ABORTED' } }
 
     let iterable: unknown
-    try {
-      iterable = streamFn(buildOptions(job, controller.signal, reasoningEffort))
-    } catch (error) {
-      return { kind: 'failure', failure: failureOf(error), cause: error }
-    }
-    if (!iterable || !isStreamSource(iterable)) {
-      return { kind: 'failure', failure: { message: 'stream returned a non-iterable', code: '' } }
-    }
-    let iterator: AsyncIterator<unknown> | Iterator<unknown>
-    try {
-      iterator = typeof iterable[Symbol.asyncIterator] === 'function' ? iterable[Symbol.asyncIterator]() : iterable[Symbol.iterator]()
-    } catch (error) {
-      return { kind: 'failure', failure: failureOf(error), cause: error }
-    }
-
-    let text = ''
-    let finishFailure: unknown = null
-    let thrown: Failure | null = null
-    let cause: unknown
-    const consume = (async () => {
+    let meter: CallMeter | null = null
+    let meterFinished = false
+    const finishMeter = (): void => {
+      if (meterFinished) return
+      meterFinished = true
+      const active = meter
+      meter = null
+      if (active === null) return
       try {
-        for (;;) {
-          const step = await iterator.next()
-          if (!step || step.done) break
-          const chunk: unknown = step.value
-          if (isObject(chunk) && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
-            text += chunk.text
-            if (text.length >= maxReplyChars) {
-              text = text.slice(0, maxReplyChars)
-              closeIterator(iterator)
+        active.finish()
+      } catch {
+        // A failing meter never changes a review outcome.
+      }
+    }
+    const observeChunk = (chunk: unknown): void => {
+      if (meterFinished || meter === null) return
+      try {
+        meter.observe(chunk)
+      } catch {
+        // A failing meter never changes a review outcome.
+      }
+    }
+    try {
+      let callOptions: StreamCallOptions
+      try {
+        callOptions = buildOptions(job, controller.signal, reasoningEffort)
+      } catch (error) {
+        return { kind: 'failure', failure: failureOf(error), cause: error }
+      }
+      if (typeof beginCall === 'function') {
+        try {
+          const candidate = beginCall()
+          if (
+            candidate !== null &&
+            candidate !== undefined &&
+            typeof candidate.observe === 'function' &&
+            typeof candidate.finish === 'function'
+          ) {
+            meter = candidate
+          }
+        } catch {
+          meter = null
+        }
+      }
+      try {
+        iterable = streamFn(callOptions)
+      } catch (error) {
+        return { kind: 'failure', failure: failureOf(error), cause: error }
+      }
+      let iterator: AsyncIterator<unknown> | Iterator<unknown>
+      try {
+        if (!iterable || !isStreamSource(iterable)) {
+          return { kind: 'failure', failure: { message: 'stream returned a non-iterable', code: '' } }
+        }
+        iterator = typeof iterable[Symbol.asyncIterator] === 'function' ? iterable[Symbol.asyncIterator]() : iterable[Symbol.iterator]()
+      } catch (error) {
+        return { kind: 'failure', failure: failureOf(error), cause: error }
+      }
+
+      let text = ''
+      let finishFailure: unknown = null
+      let thrown: Failure | null = null
+      let cause: unknown
+      const consume = (async () => {
+        try {
+          for (;;) {
+            const step = await iterator.next()
+            if (!step || step.done) break
+            const chunk: unknown = step.value
+            observeChunk(chunk)
+            if (isObject(chunk) && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+              text += chunk.text
+              if (text.length >= maxReplyChars) {
+                text = text.slice(0, maxReplyChars)
+                closeIterator(iterator)
+                break
+              }
+            } else if (isObject(chunk) && chunk.type === 'finish') {
+              const reason = chunk.reason
+              if (isObject(reason) && (reason.kind === 'error' || reason.kind === 'aborted')) {
+                finishFailure = isObject(reason.failure)
+                  ? reason.failure
+                  : { message: '', code: reason.kind === 'aborted' ? 'ABORTED' : '' }
+              }
               break
             }
-          } else if (isObject(chunk) && chunk.type === 'finish') {
-            const reason = chunk.reason
-            if (isObject(reason) && (reason.kind === 'error' || reason.kind === 'aborted')) {
-              finishFailure = isObject(reason.failure)
-                ? reason.failure
-                : { message: '', code: reason.kind === 'aborted' ? 'ABORTED' : '' }
-            }
-            break
           }
+        } catch (error) {
+          cause = error
+          thrown = failureOf(error)
         }
-      } catch (error) {
-        cause = error
-        thrown = failureOf(error)
-      }
-    })()
+      })()
 
-    const { winner, timedOut } = await withDeadline(consume)
-    if (timedOut || winner === 'deadline') {
-      try {
-        controller.abort()
-      } catch (error) {
-        // A hostile AbortController is not fatal here.
+      const { winner, timedOut } = await withDeadline(consume)
+      if (timedOut || winner === 'deadline') {
+        try {
+          controller.abort()
+        } catch (error) {
+          // A hostile AbortController is not fatal here.
+        }
+        closeIterator(iterator)
+        return { kind: 'failure', failure: { message: 'review deadline exceeded', code: 'TIMEOUT' } }
       }
-      closeIterator(iterator)
-      return { kind: 'failure', failure: { message: 'review deadline exceeded', code: 'TIMEOUT' } }
-    }
-    if (winner === 'disposed' || disposed) {
-      try {
-        controller.abort()
-      } catch (error) {
-        // A hostile AbortController is not fatal here.
+      if (winner === 'disposed' || disposed) {
+        try {
+          controller.abort()
+        } catch (error) {
+          // A hostile AbortController is not fatal here.
+        }
+        closeIterator(iterator)
+        return { kind: 'failure', failure: { message: 'aborted', code: 'ABORTED' } }
       }
-      closeIterator(iterator)
-      return { kind: 'failure', failure: { message: 'aborted', code: 'ABORTED' } }
+      if (thrown !== null) return { kind: 'failure', failure: thrown, cause }
+      if (finishFailure !== null) return { kind: 'failure', failure: failureOf({ failure: finishFailure }) }
+      return { kind: 'ok', text }
+    } finally {
+      finishMeter()
     }
-    if (thrown !== null) return { kind: 'failure', failure: thrown, cause }
-    if (finishFailure !== null) return { kind: 'failure', failure: failureOf({ failure: finishFailure }) }
-    return { kind: 'ok', text }
   }
 
   function classifyReply(text: string): ReplyOutcome {

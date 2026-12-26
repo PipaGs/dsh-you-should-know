@@ -91,14 +91,14 @@ test('the build drift gate confines destructive output to the scratch root', () 
     const symlinkOut = path.posix.join('node_modules', '.build-check', path.basename(ESCAPE_LINK), 'nested')
     assertRejected(runDrift(['--out', symlinkOut]), 'symlink escape', path.join(OUTSIDE, 'sentinel.txt'))
 
-    // The default invocation still builds, compares, and reports 13 files.
-    assertPassed(runDrift([]), 'default drift run', /build drift check passed: 13 file\(s\)/)
+    // The default invocation still builds, compares, and reports 14 files.
+    assertPassed(runDrift([]), 'default drift run', /build drift check passed: 14 file\(s\)/)
 
     // An explicit directory strictly below the scratch root is allowed.
     assertPassed(
       runDrift(['--out', path.relative(ROOT, CUSTOM_OUT)]),
       'explicit safe subdirectory',
-      /build drift check passed: 13 file\(s\)/,
+      /build drift check passed: 14 file\(s\)/,
     )
   } finally {
     removeLink(ESCAPE_LINK)

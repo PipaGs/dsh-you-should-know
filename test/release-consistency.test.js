@@ -7,7 +7,7 @@
 //   * package.json / package-lock-free manifest version;
 //   * PLUGIN_VERSION in the shipped host half;
 //   * the README status line and every tag-pinned install address;
-//   * the self-check example payload in the README and in docs/reference.md.
+//   * the self-check example payload in docs/reference.md (the README sample was removed).
 //
 // It also asserts the version is exactly one patch step (same minor, patch + 1)
 // or exactly one minor step (minor + 1, patch 0) over the previous release. An
@@ -37,8 +37,9 @@ import { PLUGIN_VERSION } from '../lib/index.js'
 import { compareVersions, parseStableTag } from '../lib/update.js'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const CURRENT = '0.8.0'
-const PREVIOUS = '0.7.0'
+const CURRENT = '0.9.0'
+const PREVIOUS = '0.8.0'
+const README_TRANSLATIONS = ['README.ru.md', 'README.zh-CN.md', 'README.es.md']
 
 // A literal dot in a version must not act as a RegExp wildcard.
 const CURRENT_PATTERN = CURRENT.replace(/\./g, '\\.')
@@ -82,9 +83,19 @@ test('package.json, PLUGIN_VERSION, and the README install address agree', () =>
   }
 })
 
-test('every README and docs/reference self-check sample version is the released version', () => {
+test('the README translations document only the pinned current install address', () => {
+  for (const path of README_TRANSLATIONS) {
+    const readme = read(path)
+    const specs = [...readme.matchAll(/^[^\n]*\bdsh\s+plugin\b[^\n]*?\badd\s+(\S+)/gm)].map((m) => m[1])
+    assert.ok(specs.length > 0, path + ' documents at least one tag-pinned install address')
+    for (const spec of specs) {
+      assert.equal(spec, `github:PipaGs/dsh-double-take#v${CURRENT}`, path + ': ' + spec + ' is the pinned address for ' + CURRENT)
+    }
+  }
+})
+
+test('the docs/reference self-check sample version is the released version', () => {
   const samples = [
-    ['README.md', '## Operational verification'],
     ['docs/reference.md', '## Status and self-check routes'],
   ]
   for (const [path, heading] of samples) {
@@ -101,7 +112,21 @@ test('every README and docs/reference self-check sample version is the released 
 
 test('no released artifact still documents the previous version', () => {
   const stale = new RegExp(PREVIOUS.replace(/\./g, '\\.'))
-  for (const path of ['package.json', 'README.md', 'docs/reference.md', 'lib/index.js']) {
+  for (const path of ['package.json', 'README.md', ...README_TRANSLATIONS, 'docs/reference.md', 'lib/index.js']) {
     assert.equal(stale.test(read(path)), false, path + ' still names ' + PREVIOUS)
+  }
+})
+
+test('docs/reference records the development gates and upstream workflow facts', () => {
+  const reference = read('docs/reference.md')
+  for (const fragment of [
+    'The source is authored in TypeScript `7.0.2`, which is pinned and was verified against the npm `latest` dist-tag at the same version.',
+    '`npm run smoke:local` packs the tree, installs that tarball into a scratch directory under `node_modules/`, and checks the install: the tarball file list, the absent install hooks, the main and subpath exports, the `Config` schema, and the browser bundle envelope.',
+    'It uses the workspace npm cache and reaches the network only when npm cannot resolve the `@deepseek-ai/schemastery` peer from that cache; passing a `github:` spec as its argument always installs from the network.',
+    'The tests and the dev-only scripts stay JavaScript on purpose: the tests read the exact committed `lib/*.js` an install loads, and the scripts run directly under Node without a build.',
+    'The versioned upstream baseline and read-only adoption workflow live in [docs/upstream/](./upstream/README.md).',
+    'describes a reproducible, read-only triage process: it records facts and dispositions, and every real gap becomes its own separately scoped task before any code, prompt, or config changes.',
+  ]) {
+    assert.ok(reference.includes(fragment), 'docs/reference.md records: ' + fragment)
   }
 })

@@ -20,7 +20,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const DEFAULT_PR_BASE = '511e7ee563293faac9590031c60da6965cffffea'
+const DEFAULT_PR_BASE = 'edc37c82273595df8f74c6e62b1604a953b1e48f'
 const prBase = process.env.PR_BASE_SHA?.trim() || DEFAULT_PR_BASE
 
 function git(args) {

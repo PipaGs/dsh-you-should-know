@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createConfigHandlers, createEngine, createFetchHandlers, normalizeConfig } from '../lib/core.js'
-import { Config } from '../lib/index.js'
+import { Config, createSerializedRowWriter } from '../lib/index.js'
+import { createMetricsAccumulator, parseMetrics } from '../lib/metrics.js'
 
 const ROW_ID = 'double-take'
 
@@ -64,6 +65,8 @@ function handlersFor(engine, options = {}) {
     getLlm: options.getLlm || (() => catalogLlm()),
     settings: options.settings,
     validationDeadlineMs: options.validationDeadlineMs,
+    preserveFields: options.preserveFields,
+    serializedWrite: options.serializedWrite,
   })
 }
 
@@ -77,6 +80,32 @@ function post(handlers, body) {
     headers: { 'content-type': 'application/json' },
     body: typeof body === 'string' ? body : JSON.stringify(body),
   }))
+}
+
+function waitFor(predicate, message, timeoutMs = 1000) {
+  const started = Date.now()
+  return new Promise((resolve, reject) => {
+    const check = () => {
+      if (predicate()) return resolve()
+      if (Date.now() - started > timeoutMs) return reject(new Error(message))
+      setTimeout(check, 1)
+    }
+    check()
+  })
+}
+
+function reviewedSession(id) {
+  const end = { type: 'turn/end', seq: 3, data: { turn: 1, reason: { kind: 'completed' } } }
+  return {
+    id,
+    header: { id },
+    events: [
+      { type: 'user/message', seq: 1, data: { id: 'u1', role: 'user', content: [{ type: 'text', text: 'question' }], source: { kind: 'user' } } },
+      { type: 'assistant/message', seq: 2, data: { turn: 1, step: 0, message: { id: 'a1', role: 'assistant', content: [{ type: 'text', text: 'work' }], source: { kind: 'model' } }, stream: [] } },
+      end,
+    ],
+    lastEvent: end,
+  }
 }
 
 test('GET config returns the live config, a sorted deduped catalog, and writability', async () => {
@@ -506,4 +535,364 @@ test('the Config schema declares criticalOnly as a volatile boolean defaulting t
   assert.equal(Config({}).criticalOnly.get(), false)
   assert.equal(Config({ criticalOnly: true }).criticalOnly.get(), true)
   assert.throws(() => Config({ criticalOnly: 'yes' }))
+})
+
+test('the Config schema normalizes oversized localMetrics to empty and bounds valid strings', () => {
+  assert.equal(Config({}).localMetrics.get(), '')
+  assert.equal(Config({ localMetrics: 'abc' }).localMetrics.get(), 'abc')
+  assert.equal(Config({ localMetrics: 'x'.repeat(4096) }).localMetrics.get().length, 4096)
+  assert.equal(Config({ localMetrics: 'x'.repeat(4097) }).localMetrics.get(), '')
+  assert.throws(() => Config({ localMetrics: 7 }))
+  assert.ok(Object.getOwnPropertySymbols(Config({}).localMetrics).some((symbol) => String(symbol).includes('volatile')))
+  assert.equal(Config({}).topicMemory.get(), '')
+  assert.equal(Config({ topicMemory: 'x'.repeat(8192) }).topicMemory.get().length, 8192)
+  assert.throws(() => Config({ topicMemory: 'x'.repeat(8193) }))
+  assert.ok(Object.getOwnPropertySymbols(Config({}).topicMemory).some((symbol) => String(symbol).includes('volatile')))
+})
+
+test('automatic replace and pinned update patches preserve latest localMetrics and topicMemory', async () => {
+  const seedAccumulator = createMetricsAccumulator('', { now: () => 1000 })
+  seedAccumulator.recordReviewJob()
+  const seed = seedAccumulator.serialized()
+  const engine = createEngine({
+    config: normalizeConfig({ provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1 }).config,
+    getLlm: () => catalogLlm(),
+    now: () => 2000,
+    topicMemory: '{"version":1,"topics":[],"seen":[{"h":"f3e9554e","at":1000}]}',
+    localMetrics: seed,
+  })
+  const topicBlob = engine.durableTopicMemory()
+  assert.ok(topicBlob.includes('f3e9554e'))
+  const metricsBlob = engine.localMetricsSnapshot()
+  const preserveFields = () => ({ topicMemory: engine.durableTopicMemory(), localMetrics: engine.localMetricsSnapshot() })
+
+  const automaticSettings = settingsDouble()
+  const automaticHandlers = createConfigHandlers(engine, { getLlm: () => catalogLlm(), settings: automaticSettings, preserveFields })
+  const automatic = await post(automaticHandlers, { mode: 'automatic', maxTokens: 300 })
+  assert.equal(automatic.status, 200)
+  assert.deepEqual(automaticSettings.replaces, [{
+    key: ROW_ID,
+    section: { topicMemory: topicBlob, localMetrics: metricsBlob, maxTokens: 300 },
+  }])
+  assert.equal(engine.localMetricsSnapshot(), metricsBlob)
+
+  const pinnedSettings = settingsDouble()
+  const pinnedHandlers = createConfigHandlers(engine, { getLlm: () => catalogLlm(), settings: pinnedSettings, preserveFields })
+  const pinned = await post(pinnedHandlers, { mode: 'pinned', provider: 'alpha', model: 'a-model', maxTokens: 400 })
+  assert.equal(pinned.status, 200)
+  assert.deepEqual(pinnedSettings.updates, [{
+    key: ROW_ID,
+    patch: { topicMemory: topicBlob, localMetrics: metricsBlob, provider: 'alpha', model: 'a-model', maxTokens: 400 },
+  }])
+  assert.equal(engine.localMetricsSnapshot(), metricsBlob)
+  engine.dispose()
+})
+
+test('a successful settings save acknowledges the preserved metrics blob after a failed metrics write', async () => {
+  const store = {
+    writable: () => true,
+    write() { throw new Error('disk full') },
+  }
+  let reviewed = 0
+  const noteLlm = catalogLlm({
+    stream() {
+      return (async function* stream() {
+        const note = reviewed++ === 0 ? 'Check the cache.' : 'Check the settings.'
+        yield { type: 'text-delta', index: 0, text: JSON.stringify({ note, importance: 'high' }) }
+      })()
+    },
+  })
+  const engine = createEngine({
+    config: normalizeConfig({ provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1 }).config,
+    getLlm: () => noteLlm,
+    now: () => 1700000000000,
+    localMetricsStore: store,
+  })
+  const session = reviewedSession('s1')
+  const outcome = engine.observe(session, session.lastEvent)
+  if (outcome.promise) await outcome.promise
+  assert.equal(engine.notes('s1').length, 1)
+  assert.equal(engine.localMetricsStorageState(), 'unsaved')
+  const metricsRoute = createFetchHandlers(engine).metrics
+  const metricsRequest = () => new Request('http://127.0.0.1/api/dsh-double-take/metrics')
+  const before = await (await metricsRoute(metricsRequest())).json()
+  assert.equal(before.storage.state, 'unsaved')
+
+  const settings = settingsDouble()
+  const handlers = createConfigHandlers(engine, {
+    getLlm: () => catalogLlm(),
+    settings,
+    preserveFields: () => ({ localMetrics: engine.localMetricsSnapshot() }),
+  })
+  const saved = await post(handlers, { mode: 'automatic', maxTokens: 321 })
+  assert.equal(saved.status, 200)
+  assert.equal(settings.replaces.length, 1)
+  const persisted = settings.replaces[0].section.localMetrics
+  assert.equal(persisted, engine.localMetricsSnapshot())
+  assert.equal(engine.localMetricsStorageState(), 'saved')
+  const body = await (await metricsRoute(metricsRequest())).json()
+  assert.equal(body.storage.state, 'saved')
+  assert.equal(body.metrics.notes.shown, 1)
+  engine.dispose()
+})
+
+test('acknowledging an old persisted blob leaves a newer pending metrics write pending until it succeeds', async () => {
+  const writes = []
+  const gates = []
+  let holdWrites = false
+  const store = {
+    writable: () => true,
+    write(blob) {
+      writes.push(blob)
+      if (!holdWrites) return 'saved'
+      let release
+      const promise = new Promise((resolve) => { release = resolve })
+      gates.push({ blob, release })
+      return promise
+    },
+  }
+  let reviewed = 0
+  const noteLlm = catalogLlm({
+    stream() {
+      return (async function* stream() {
+        const note = reviewed++ === 0 ? 'Check the cache.' : 'Check the settings.'
+        yield { type: 'text-delta', index: 0, text: JSON.stringify({ note, importance: 'high' }) }
+      })()
+    },
+  })
+  const engine = createEngine({
+    config: normalizeConfig({ provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1 }).config,
+    getLlm: () => noteLlm,
+    now: () => 1700000000000,
+    localMetricsStore: store,
+  })
+  const session = reviewedSession('s1')
+  let outcome = engine.observe(session, session.lastEvent)
+  if (outcome.promise) await outcome.promise
+  const seq = session.lastEvent.seq + 1
+  const end = { type: 'turn/end', seq: seq + 2, data: { turn: 2, reason: { kind: 'completed' } } }
+  session.events.push(
+    { type: 'user/message', seq, data: { id: 'u2', role: 'user', content: [{ type: 'text', text: 'question 2' }], source: { kind: 'user' } } },
+    { type: 'assistant/message', seq: seq + 1, data: { turn: 2, step: 0, message: { id: 'a2', role: 'assistant', content: [{ type: 'text', text: 'work 2' }], source: { kind: 'model' } }, stream: [] } },
+    end,
+  )
+  session.lastEvent = end
+  outcome = engine.observe(session, session.lastEvent)
+  if (outcome.promise) await outcome.promise
+  assert.equal(engine.notes('s1').length, 2)
+  const oldBlob = engine.localMetricsSnapshot()
+  assert.equal(engine.localMetricsStorageState(), 'saved')
+  assert.equal(parseMetrics(oldBlob).notes.shown, 2)
+
+  const settings = settingsDouble()
+  let releaseReplace
+  settings.replace = (key, section) => {
+    settings.replaces.push({ key, section })
+    return new Promise((resolve) => { releaseReplace = resolve })
+  }
+  const handlers = createConfigHandlers(engine, {
+    getLlm: () => catalogLlm(),
+    settings,
+    preserveFields: () => ({ localMetrics: engine.localMetricsSnapshot() }),
+  })
+  const pending = post(handlers, { mode: 'automatic', maxTokens: 321 })
+  await waitFor(() => settings.replaces.length === 1, 'the config replace did not start')
+  assert.equal(settings.replaces[0].section.localMetrics, oldBlob)
+
+  holdWrites = true
+  const [firstNote, secondNote] = engine.notes('s1')
+  assert.equal(engine.resolve('s1', firstNote.id, 'thanks'), true)
+  const firstNewBlob = engine.localMetricsSnapshot()
+  assert.notEqual(firstNewBlob, oldBlob)
+  assert.equal(gates.length, 1)
+  assert.equal(gates[0].blob, firstNewBlob)
+  assert.equal(engine.localMetricsStorageState(), 'pending')
+  assert.equal(engine.resolve('s1', secondNote.id, 'knew_it'), true)
+  const secondNewBlob = engine.localMetricsSnapshot()
+  assert.notEqual(secondNewBlob, firstNewBlob)
+  assert.equal(gates.length, 1, 'the newer change waits for the in-flight write')
+  assert.equal(engine.localMetricsStorageState(), 'pending')
+
+  releaseReplace()
+  const response = await pending
+  assert.equal(response.status, 200)
+  assert.equal(parseMetrics(settings.replaces[0].section.localMetrics).notes.thanks, 0)
+  assert.equal(engine.localMetricsStorageState(), 'pending')
+  assert.equal(gates.length, 1, 'acknowledging the old blob must not start or clear the newer write')
+
+  gates[0].release('saved')
+  await waitFor(() => gates.length === 2, 'the newer pending write did not run')
+  assert.equal(gates[1].blob, secondNewBlob)
+  assert.equal(engine.localMetricsStorageState(), 'pending')
+  gates[1].release('saved')
+  await waitFor(() => engine.localMetricsStorageState() === 'saved', 'the newer write never became saved')
+  const latest = parseMetrics(engine.localMetricsSnapshot())
+  assert.equal(latest.notes.thanks, 1)
+  assert.equal(latest.notes.knew_it, 1)
+  assert.equal(writes.at(-1), secondNewBlob)
+  engine.dispose()
+})
+test('serializedWrite takes the slot before preserveFields reads the latest blob', async () => {
+  const { engine } = engineWith()
+  const settings = settingsDouble()
+  const events = []
+  let latest = 'first'
+  let releaseSlot
+  let releaseSettings
+  const slotGate = new Promise((resolve) => { releaseSlot = resolve })
+  const settingsGate = new Promise((resolve) => { releaseSettings = resolve })
+  settings.replace = (key, section) => {
+    events.push('write')
+    settings.replaces.push({ key, section })
+    return settingsGate
+  }
+  const handlers = createConfigHandlers(engine, {
+    getLlm: () => catalogLlm(),
+    settings,
+    preserveFields: () => {
+      events.push('preserve')
+      return { localMetrics: latest }
+    },
+    serializedWrite: async (work) => {
+      events.push('slot')
+      await slotGate
+      events.push('work')
+      return await work()
+    },
+  })
+  const responsePromise = post(handlers, { mode: 'automatic', maxTokens: 321 })
+  await waitFor(() => events.includes('slot'), 'the config write never entered the serialized slot')
+  assert.deepEqual(events, ['slot'])
+  assert.deepEqual(settings.replaces, [])
+  latest = 'second'
+  releaseSlot()
+  await waitFor(() => settings.replaces.length === 1, 'the preserved patch never reached settings.replace')
+  assert.deepEqual(events, ['slot', 'work', 'preserve', 'write'])
+  assert.equal(settings.replaces.length, 1)
+  assert.equal(settings.replaces[0].section.localMetrics, 'second')
+  let settled = false
+  responsePromise.then(() => { settled = true })
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.equal(settled, false)
+  releaseSettings()
+  const response = await responsePromise
+  assert.equal(response.status, 200)
+  assert.equal((await response.json()).config.maxTokens, 321)
+  engine.dispose()
+})
+
+test('an invalid config request never enters serializedWrite or preserves fields', async () => {
+  const { engine } = engineWith()
+  let hookCalls = 0
+  const handlers = createConfigHandlers(engine, {
+    getLlm: () => catalogLlm(),
+    settings: settingsDouble(),
+    preserveFields: () => {
+      hookCalls += 1
+      return {}
+    },
+    serializedWrite: async (work) => {
+      hookCalls += 1
+      return await work()
+    },
+  })
+  const response = await post(handlers, { mode: 'sometimes' })
+  assert.equal(response.status, 400)
+  assert.deepEqual(await response.json(), { ok: false, error: 'invalid-config' })
+  assert.equal(hookCalls, 0)
+  engine.dispose()
+})
+
+test('a rejected serialized config write keeps the old read-only error, leaves config untouched, and the queue continues', async () => {
+  const { engine } = engineWith({ provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1, maxTokens: 256 })
+  const settings = settingsDouble()
+  settings.replace = () => Promise.reject(new Error('settings are read-only'))
+  const serializedWrite = createSerializedRowWriter()
+  const handlers = createConfigHandlers(engine, {
+    getLlm: () => catalogLlm(),
+    settings,
+    preserveFields: () => ({ localMetrics: engine.localMetricsSnapshot() }),
+    serializedWrite,
+  })
+  const failed = await post(handlers, { mode: 'automatic', maxTokens: 999 })
+  assert.equal(failed.status, 409)
+  assert.deepEqual(await failed.json(), { ok: false, error: 'read-only' })
+  assert.equal(engine.config().maxTokens, 256)
+
+  let ran = false
+  const next = await serializedWrite(async () => {
+    ran = true
+    return 'ran'
+  })
+  assert.equal(next, 'ran')
+  assert.equal(ran, true)
+
+  settings.replace = async (key, section) => {
+    settings.replaces.push({ key, section })
+  }
+  const retried = await post(handlers, { mode: 'automatic', maxTokens: 222 })
+  assert.equal(retried.status, 200)
+  assert.equal(engine.config().maxTokens, 222)
+  assert.deepEqual(settings.replaces, [{
+    key: ROW_ID,
+    section: { localMetrics: engine.localMetricsSnapshot(), maxTokens: 222 },
+  }])
+  engine.dispose()
+})
+
+test('a metric mutation during an in-flight replace survives updateConfig in the engine snapshot', async () => {
+  let reviewed = 0
+  const noteLlm = catalogLlm({
+    stream() {
+      return (async function* stream() {
+        const note = reviewed++ === 0 ? 'Check the cache.' : 'Check the settings.'
+        yield { type: 'text-delta', index: 0, text: JSON.stringify({ note, importance: 'high' }) }
+      })()
+    },
+  })
+  const engine = createEngine({
+    config: normalizeConfig({ provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1, maxTokens: 256 }).config,
+    getLlm: () => noteLlm,
+    now: () => 1700000000000,
+  })
+  const session = reviewedSession('s1')
+  const outcome = engine.observe(session, session.lastEvent)
+  if (outcome.promise) await outcome.promise
+  assert.equal(engine.notes('s1').length, 1)
+
+  const settings = settingsDouble()
+  let releaseReplace
+  settings.replace = (key, section) => {
+    settings.replaces.push({ key, section })
+    return new Promise((resolve) => { releaseReplace = resolve })
+  }
+  const handlers = createConfigHandlers(engine, {
+    getLlm: () => catalogLlm(),
+    settings,
+    preserveFields: () => ({ topicMemory: engine.durableTopicMemory(), localMetrics: engine.localMetricsSnapshot() }),
+    serializedWrite: (work) => work(),
+  })
+  const pending = post(handlers, { mode: 'automatic', maxTokens: 321 })
+  await waitFor(() => settings.replaces.length === 1, 'the config replace did not start')
+  const captured = settings.replaces[0].section
+  assert.equal(parseMetrics(captured.localMetrics).notes.shown, 1)
+  assert.equal(parseMetrics(captured.localMetrics).notes.thanks, 0)
+
+  const id = engine.notes('s1')[0].id
+  assert.equal(engine.resolve('s1', id, 'thanks'), true)
+  assert.equal(parseMetrics(engine.localMetricsSnapshot()).notes.thanks, 1)
+  let settled = false
+  pending.then(() => { settled = true })
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.equal(settled, false)
+  releaseReplace()
+  const response = await pending
+  assert.equal(response.status, 200)
+  assert.equal(engine.config().maxTokens, 321)
+  const latest = parseMetrics(engine.localMetricsSnapshot())
+  assert.equal(latest.reviews.jobs, 1)
+  assert.equal(latest.notes.shown, 1)
+  assert.equal(latest.notes.thanks, 1)
+  assert.equal(parseMetrics(captured.localMetrics).notes.thanks, 0)
+  engine.dispose()
 })

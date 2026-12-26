@@ -36,6 +36,10 @@ Raw command output is evidence and is preserved as captured. Authored prose
 that introduces, summarizes, or explains that output is repository-facing and
 must be English.
 
+By owner permission, `README.ru.md`, `README.zh-CN.md`, and `README.es.md`
+are translations of the canonical `README.md` and the only non-English
+repository prose.
+
 ## Historical artifacts and corrections
 
 Existing historical artifacts are not silently rewritten. If an old report,

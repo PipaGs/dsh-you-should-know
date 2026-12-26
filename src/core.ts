@@ -46,6 +46,15 @@ import {
   buildStrictnessSection,
   normalizeReviewMode,
 } from './review-strictness.js'
+import { createMetricsAccumulator, parseMetrics } from './metrics.js'
+import type {
+  CallMeter,
+  ExplainOutcome,
+  LocalMetricsStore,
+  MetricsAccumulator,
+  MetricsAccumulatorOptions,
+  StorageState,
+} from './metrics.js'
 
 /**
  * The five stable reviewer strictness mode ids. review-strictness owns the
@@ -383,6 +392,13 @@ interface EngineOptions {
   getLlm: () => LlmService | undefined
   resolveRoute?: (config: ReviewerConfig, llm: LlmService | undefined) => Promise<ReviewerRoute | null>
   now?: () => number
+  /** Raw local-metrics snapshot from a previous engine, or an empty seed. */
+  localMetrics?: string
+  localMetricsStore?: LocalMetricsStore
+  /** Monotonic clock used only for call timing; injectable for tests. */
+  monotonicNow?: () => number
+  /** Metrics accumulator factory; injectable for tests. */
+  metricsFactory?: (seed: string, options: MetricsAccumulatorOptions) => MetricsAccumulator
   onError?: (error: unknown) => void
   runtimeOptions?: RuntimeSeams
   validationDeadlineMs?: number
@@ -429,7 +445,8 @@ function isResolution(value: unknown): value is FeedbackResolution {
 /** The validation result of one config write. */
 type ValidateResult =
   | { ok: false; error: string }
-  | { ok: true; mode: 'automatic' | 'pinned'; patch: Record<string, unknown> }
+  | { ok: true; mode: 'automatic'; fields: Record<string, unknown> }
+  | { ok: true; mode: 'pinned'; provider: string; model: string; fields: Record<string, unknown> }
 
 /** One config route option set. */
 interface ConfigHandlerOptions {
@@ -439,6 +456,7 @@ interface ConfigHandlerOptions {
   validationDeadlineMs?: number
   preserveFields?: () => Record<string, unknown>
   updateStatus?: () => unknown
+  serializedWrite?: <T>(work: () => Promise<T>) => Promise<T>
 }
 
 /** The update-checker members the update route calls. */
@@ -1651,6 +1669,7 @@ export function dedupeKey(note: unknown): string {
  * @param options.config - a normalized config.
  * @param options.getLlm - resolves the LLM service lazily (may return undefined).
  * @param options.now - clock, injectable for tests.
+ * @param options.metricsFactory - builds the local-metrics accumulator.
  * @param options.onError - contained error sink.
  */
 export function createEngine(options: EngineOptions) {
@@ -1659,6 +1678,7 @@ export function createEngine(options: EngineOptions) {
     getLlm,
     resolveRoute = resolveReviewerRoute,
     now = Date.now,
+    metricsFactory = createMetricsAccumulator,
     onError = () => {},
     runtimeOptions = {},
     validationDeadlineMs = RUNTIME_LIMITS.deadlineMs,
@@ -1689,6 +1709,105 @@ export function createEngine(options: EngineOptions) {
   // Durable topic memory is engine-wide: it outlives a session and is seeded
   // from the settings row. The store is seeded once at engine creation.
   const durable = createDurableTopicMemory(options.topicMemory)
+  const localMetricsStore = options.localMetricsStore
+  let localMetricsStorageState: StorageState = 'unavailable'
+  let localMetricsWriteInFlight = false
+  let localMetricsWriteInFlightBlob: string | null = null
+  let pendingLocalMetricsBlob: string | null = null
+  const localMetricsStoreWritable = (): boolean => {
+    if (localMetricsStore === undefined) return false
+    try {
+      return typeof localMetricsStore.writable === 'function' && localMetricsStore.writable() === true
+    } catch {
+      return false
+    }
+  }
+  function finishLocalMetricsWrite(blob: string, outcome: 'saved' | 'unavailable'): void {
+    localMetricsWriteInFlight = false
+    localMetricsWriteInFlightBlob = null
+    if (outcome === 'unavailable') {
+      localMetricsStorageState = 'unavailable'
+      return
+    }
+    if (pendingLocalMetricsBlob !== null && pendingLocalMetricsBlob !== blob) {
+      localMetricsStorageState = 'pending'
+      startLocalMetricsWrite()
+      return
+    }
+    pendingLocalMetricsBlob = null
+    localMetricsStorageState = 'saved'
+  }
+  function failLocalMetricsWrite(): void {
+    localMetricsWriteInFlight = false
+    localMetricsWriteInFlightBlob = null
+    localMetricsStorageState = 'unsaved'
+  }
+  function startLocalMetricsWrite(): void {
+    if (localMetricsWriteInFlight || pendingLocalMetricsBlob === null) return
+    if (localMetricsStore === undefined || !localMetricsStoreWritable()) {
+      localMetricsStorageState = 'unavailable'
+      return
+    }
+    const blob = pendingLocalMetricsBlob
+    pendingLocalMetricsBlob = null
+    localMetricsWriteInFlight = true
+    localMetricsWriteInFlightBlob = blob
+    localMetricsStorageState = 'pending'
+    let result: Promise<'saved' | 'unavailable'> | 'saved' | 'unavailable'
+    try {
+      result = localMetricsStore.write(blob)
+    } catch {
+      failLocalMetricsWrite()
+      return
+    }
+    if (result === 'saved' || result === 'unavailable') {
+      finishLocalMetricsWrite(blob, result)
+      return
+    }
+    try {
+      Promise.resolve(result).then(
+        (value) => finishLocalMetricsWrite(blob, value),
+        () => failLocalMetricsWrite(),
+      )
+    } catch {
+      failLocalMetricsWrite()
+    }
+  }
+  function scheduleLocalMetricsWrite(blob: string): void {
+    pendingLocalMetricsBlob = blob
+    if (localMetricsWriteInFlight) {
+      localMetricsStorageState = 'pending'
+      return
+    }
+    startLocalMetricsWrite()
+  }
+  localMetricsStorageState = localMetricsStore !== undefined && localMetricsStoreWritable() ? 'saved' : 'unavailable'
+  // Local metrics are engine-wide, independent of session state, and seeded
+  // only from the stored snapshot. Metric failures never alter review flow.
+  const metrics = metricsFactory(options.localMetrics ?? '', {
+    now,
+    monotonicNow: options.monotonicNow ?? (() => performance.now()),
+    onChange: (blob) => scheduleLocalMetricsWrite(blob),
+  })
+  function acknowledgeLocalMetricsPersisted(blob: string): void {
+    if (blob !== metrics.serialized()) return
+    if (pendingLocalMetricsBlob !== null) return
+    if (localMetricsWriteInFlight && localMetricsWriteInFlightBlob !== blob) return
+    localMetricsStorageState = 'saved'
+  }
+  const recordMetric = (mutate: () => void): void => {
+    try {
+      mutate()
+    } catch {
+      // Metrics are best-effort bookkeeping; the review path stays authoritative.
+    }
+  }
+  const emptyCallMeter: CallMeter = {
+    observe() {},
+    finish() {
+      return { durationMs: 0, usage: {} }
+    },
+  }
   let noteSequence = 0
   let disposed = false
   // Increments on every transition into the disabled state. A review captures
@@ -1856,6 +1975,7 @@ export function createEngine(options: EngineOptions) {
     state.notes.push(note)
     state.lastNote = note
     options.onDurableChange?.(durable.serialize())
+    recordMetric(() => metrics.recordNoteShown())
     return 'noted'
   }
 
@@ -1955,15 +2075,29 @@ export function createEngine(options: EngineOptions) {
    *
    * @returns { kind: 'ok', text } or a bounded failure kind.
    */
-  function consumeExplanation(llm: StreamingLlm, route: ReviewerRoute, system: string, message: string): Promise<ExplanationOutcome> {
+  function consumeExplanation(
+    llm: StreamingLlm,
+    route: ReviewerRoute,
+    system: string,
+    message: string,
+    beginCall?: () => CallMeter,
+  ): Promise<ExplanationOutcome> {
     return new Promise<ExplanationOutcome>((resolve) => {
       let settled = false
       let handle: NodeJS.Timeout | undefined
+      let meter: CallMeter | undefined
       const controller = new AbortController()
       const finish = (value: ExplanationOutcome): void => {
         if (settled) return
         settled = true
         if (handle !== undefined) clearTimer(handle)
+        if (meter !== undefined) {
+          try {
+            meter.finish()
+          } catch (error) {
+            // A meter failure never blocks the explanation result.
+          }
+        }
         resolve(value)
       }
       handle = setTimer(() => {
@@ -1975,6 +2109,13 @@ export function createEngine(options: EngineOptions) {
         finish({ kind: 'timeout' })
       }, Number.isFinite(explainDeadlineMs) && explainDeadlineMs > 0 ? explainDeadlineMs : RUNTIME_LIMITS.deadlineMs)
       let streamed: unknown
+      if (beginCall !== undefined) {
+        try {
+          meter = beginCall()
+        } catch (error) {
+          // A meter failure never blocks the provider stream call.
+        }
+      }
       try {
         streamed = llm.stream({
           provider: route.provider,
@@ -1989,11 +2130,17 @@ export function createEngine(options: EngineOptions) {
         finish({ kind: 'failure', error })
         return
       }
-      if (!isChunkSource(streamed)) {
-        finish({ kind: 'unparsable' })
+      let iterable: ChunkSource
+      try {
+        if (!isChunkSource(streamed)) {
+          finish({ kind: 'unparsable' })
+          return
+        }
+        iterable = streamed
+      } catch (error) {
+        finish({ kind: 'failure', error })
         return
       }
-      const iterable = streamed
       const consume = (async () => {
         const asyncIterator = iterable[Symbol.asyncIterator]
         const iterator = typeof asyncIterator === 'function'
@@ -2004,6 +2151,13 @@ export function createEngine(options: EngineOptions) {
           const step = await iterator.next()
           if (!step || step.done) break
           const chunk = step.value
+          if (meter !== undefined) {
+            try {
+              meter.observe(chunk)
+            } catch (error) {
+              // A meter failure never blocks the explanation stream.
+            }
+          }
           if (isTextDeltaChunk(chunk)) {
             text += chunk.text
             if (text.length >= MAX_EXPLANATION_REPLY_CHARS) {
@@ -2078,6 +2232,13 @@ export function createEngine(options: EngineOptions) {
       },
       onError,
       now,
+      beginCall: () => {
+        try {
+          return metrics.beginReviewCall()
+        } catch {
+          return emptyCallMeter
+        }
+      },
       ...runtimeOptions,
     })
   }
@@ -2301,6 +2462,7 @@ export function createEngine(options: EngineOptions) {
       note.resolved = true
       note.resolution = 'auto_closed'
       note.resolvedAt = now()
+      recordMetric(() => metrics.recordAutoClosed())
     }
 
     if (state.inFlight) return { status: 'busy' }
@@ -2350,6 +2512,7 @@ export function createEngine(options: EngineOptions) {
     state.reviewedSeq = state.lastEventSeq
     state.deltaChars = 0
     state.reviewStarts += 1
+    recordMetric(() => metrics.recordReviewJob())
     recordAttempt(state)
 
     // Diagnostics retain only the terminal outcome name and timestamp: no
@@ -2378,9 +2541,13 @@ export function createEngine(options: EngineOptions) {
             routePromise = undefined
             resolvedRoute = undefined
           }
+          recordMetric(() => metrics.recordReviewOutcome('unroutable'))
           return recordOutcome('unroutable')
         }
-        if (route === null) return recordOutcome('unroutable')
+        if (route === null) {
+          recordMetric(() => metrics.recordReviewOutcome('unroutable'))
+          return recordOutcome('unroutable')
+        }
         // The engine's synchronous gates already decided this turn qualifies;
         // the per-session runtime owns serialization, the whole-call deadline,
         // the single transient retry, and failure classification from here.
@@ -2391,6 +2558,7 @@ export function createEngine(options: EngineOptions) {
           message,
           maxTokens: config.maxTokens,
         })
+        recordMetric(() => metrics.recordReviewOutcome(outcome.status))
         if (outcome.status === 'noted' && state.lastNote !== null) {
           // A useful emitted finding is the signal that the current cadence is
           // working, so the adaptive quiet streak returns to normal.
@@ -2401,6 +2569,7 @@ export function createEngine(options: EngineOptions) {
         if (isQuietOutcome(mapped)) noteQuietOutcome(state.adaptive)
         return recordOutcome(mapped)
       } catch (error) {
+        recordMetric(() => metrics.recordReviewOutcome('error'))
         onError(error)
         state.lastOutcome = 'error'
         recordRecentCheck(state, 'error', reviewedTurn, reviewEpoch)
@@ -2489,6 +2658,7 @@ export function createEngine(options: EngineOptions) {
     note.resolved = true
     note.resolution = resolution
     note.resolvedAt = now()
+    recordMetric(() => metrics.recordReaction(resolution))
     if (resolution === SUPPRESSING_RESOLUTION) {
       // Knew it strengthens suppression for this exact fingerprint and is
       // deliberately NOT treated as a useful new discovery.
@@ -2525,10 +2695,13 @@ export function createEngine(options: EngineOptions) {
     const note = state.notes.find((candidate) => candidate.id === noteId)
     if (note === undefined) return Promise.resolve({ ok: false, error: 'unknown-note' })
     if (typeof note.explanation === 'string' && note.explanation !== '') {
+      recordMetric(() => metrics.recordExplainCached())
       return Promise.resolve({ ok: true, cached: true, explanation: note.explanation })
     }
     if (note.explanationPending !== undefined) return note.explanationPending
     const pending: Promise<ExplainResult> = (async (): Promise<ExplainResult> => {
+      let callMade = false
+      let outcome: ExplainOutcome | undefined
       try {
         const route = await routeFor(sessionId)
         if (route === null) return { ok: false, error: 'unroutable' }
@@ -2545,20 +2718,34 @@ export function createEngine(options: EngineOptions) {
           capsule: typeof note.evidenceCapsule === 'string' ? note.evidenceCapsule : '',
           provenance: note.provenance,
         })
-        const result = await consumeExplanation(llm, route, system, message)
+        const result = await consumeExplanation(llm, route, system, message, () => {
+          const meter = metrics.beginExplainCall()
+          callMade = true
+          return meter
+        })
         if (result.kind !== 'ok') {
+          outcome = result.kind === 'timeout' ? 'timeout' : 'failed'
           if (result.error !== undefined) onError(result.error)
           return { ok: false, error: result.kind === 'timeout' ? 'timeout' : 'failed' }
         }
         const explanation = parseExplanation(result.text)
-        if (explanation === null) return { ok: false, error: 'unparsable' }
+        if (explanation === null) {
+          outcome = 'unparsable'
+          return { ok: false, error: 'unparsable' }
+        }
         note.explanation = explanation
         note.explanationAt = now()
+        outcome = 'ok'
         return { ok: true, cached: false, explanation }
       } catch (error) {
+        outcome = 'failed'
         onError(error)
         return { ok: false, error: 'failed' }
       } finally {
+        if (callMade) {
+          const finalOutcome: ExplainOutcome = outcome ?? 'failed'
+          recordMetric(() => metrics.recordExplainOutcome(finalOutcome))
+        }
         note.explanationPending = undefined
       }
     })()
@@ -2949,6 +3136,9 @@ export function createEngine(options: EngineOptions) {
     dispose,
     diagnostics,
     durableTopicMemory: () => durable.serialize(),
+    localMetricsSnapshot: () => metrics.serialized(),
+    localMetricsStorageState: () => localMetricsStorageState,
+    acknowledgeLocalMetricsPersisted,
   }
 }
 
@@ -3344,6 +3534,26 @@ export function createFetchHandlers(engine: Engine) {
   }
 
   /**
+   * The local metrics route: GET/HEAD returns the engine-wide version-1 snapshot
+   * and storage state. It never reads a session, writes storage, or changes a
+   * counter; an unexpected failure becomes the existing bounded 500.
+   */
+  function metrics(request: Request): Promise<Response> {
+    return quiet(async () => {
+      if (request.method !== 'GET' && request.method !== 'HEAD') return methodNotAllowed('GET, HEAD')
+      return jsonResponse(
+        200,
+        {
+          ok: true,
+          metrics: parseMetrics(engine.localMetricsSnapshot()),
+          storage: { state: engine.localMetricsStorageState() },
+        },
+        request.method === 'HEAD',
+      )
+    })
+  }
+
+  /**
    * The explain route: one bounded, cacheable human explanation of one stored
    * finding on the session's effective reviewer route. It never mutates the
    * finding, the transcript, or the primary agent, and a provider failure is a
@@ -3418,7 +3628,7 @@ export function createFetchHandlers(engine: Engine) {
     })
   }
 
-  return { notes, history, dismiss, status, session, explain }
+  return { notes, history, dismiss, status, session, explain, metrics }
 }
 // --- Live config routes -------------------------------------------------------
 //
@@ -3585,6 +3795,8 @@ function readPreservedFields(preserveFields: (() => unknown) | undefined): Recor
  *   ride along here instead of being silently reset.
  * @param options.updateStatus - returns the bounded update status folded into
  *   the config read, so the settings card needs no second request.
+ * @param options.serializedWrite - runs the entire preserve-read and
+ *   settings-write closure inside the supplied serializer.
  * @returns the config handler plus its writability probe.
  */
 export function createConfigHandlers(engine: Engine, options: ConfigHandlerOptions = {}) {
@@ -3595,6 +3807,7 @@ export function createConfigHandlers(engine: Engine, options: ConfigHandlerOptio
     validationDeadlineMs = RUNTIME_LIMITS.deadlineMs,
     preserveFields = () => ({}),
     updateStatus,
+    serializedWrite,
   } = options
   // Both settings methods are required: a pinned write merges, and only
   // replace can reset a field, which is what automatic mode needs to clear a
@@ -3691,9 +3904,7 @@ export function createConfigHandlers(engine: Engine, options: ConfigHandlerOptio
     // patch. An explicit blank half is the documented disable switch, not an
     // automatic route, so a blank key is never written here.
     if (mode === 'automatic') {
-      // replace resets every volatile field it is not handed, so the preserved
-      // fields ride along.
-      return { ok: true, mode, patch: { ...readPreservedFields(preserveFields), ...fields } }
+      return { ok: true, mode, fields }
     }
     const provider = readRouteField(raw.provider)
     const model = readRouteField(raw.model)
@@ -3705,12 +3916,7 @@ export function createConfigHandlers(engine: Engine, options: ConfigHandlerOptio
     if (settings === undefined || typeof settings.update !== 'function') {
       return { ok: false, error: 'read-only' }
     }
-    // A pinned row persists with settings.update, which merges, but the live
-    // engine is updated from this patch alone. The settings form omits fields
-    // it does not edit, so the preserved volatile fields (the update state and
-    // the recent-check opt-in) must ride along here too; an explicit request
-    // field still wins because `fields` is spread last.
-    return { ok: true, mode, patch: { ...readPreservedFields(preserveFields), provider, model, ...fields } }
+    return { ok: true, mode, provider, model, fields }
   }
 
   function config(request: Request): Promise<Response> {
@@ -3740,13 +3946,25 @@ export function createConfigHandlers(engine: Engine, options: ConfigHandlerOptio
       // Persist first: a failed write leaves the running engine untouched.
       // Automatic must reset the live fields, so it uses replace; pinned only
       // merges the two route keys and can use update.
+      let patch: Record<string, unknown>
       try {
-        if (validation.mode === 'automatic') await settings.replace(rowId, validation.patch)
-        else await settings.update(rowId, validation.patch)
+        const write = async (): Promise<Record<string, unknown>> => {
+          const preserved = readPreservedFields(preserveFields)
+          const composed = validation.mode === 'automatic'
+            ? { ...preserved, ...validation.fields }
+            : { ...preserved, provider: validation.provider, model: validation.model, ...validation.fields }
+          if (validation.mode === 'automatic') await settings.replace(rowId, composed)
+          else await settings.update(rowId, composed)
+          return composed
+        }
+        patch = typeof serializedWrite === 'function' ? await serializedWrite(write) : await write()
       } catch (error) {
         return jsonResponse(409, { ok: false, error: 'read-only' })
       }
-      engine.updateConfig(validation.patch)
+      engine.updateConfig(patch)
+      if (typeof patch.localMetrics === 'string') {
+        engine.acknowledgeLocalMetricsPersisted(patch.localMetrics)
+      }
       return jsonResponse(200, await responsePayload())
     })
   }

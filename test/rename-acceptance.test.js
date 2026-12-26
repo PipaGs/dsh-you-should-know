@@ -4,7 +4,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import { ROUTE_CAPABILITIES, SELF_CHECK_PATH } from '../lib/self-check.js'
 import { name as PLUGIN_NAME, PLUGIN_VERSION } from '../lib/index.js'
 
-const MIGRATION_HEADING = '### Upgrade to Double Take 0.8.0 (manual migration)'
+const MIGRATION_HEADING = '### Upgrade from You Should Know (manual migration)'
 
 async function read(path) {
   return await readFile(new URL(`../${path}`, import.meta.url), 'utf8')
@@ -66,6 +66,7 @@ test('rename acceptance: route registry and client URLs use the new namespace on
     '/api/dsh-double-take/config',
     '/api/dsh-double-take/update',
     '/api/dsh-double-take/self-check',
+    '/api/dsh-double-take/metrics',
   ]
   assert.equal(SELF_CHECK_PATH, '/api/dsh-double-take/self-check')
   assert.deepEqual(ROUTE_CAPABILITIES.map((capability) => capability.path), expected)
@@ -93,17 +94,29 @@ test('rename acceptance: client identifiers and Double Take brand copy', async (
   assert.equal(/You [Ss]hould [Kk]now/.test(client), false)
 })
 
-test('rename acceptance: 0.8.0 version mirrors', async () => {
-  const manifest = JSON.parse(await read('package.json'))
-  assert.equal(manifest.version, '0.8.0')
-  assert.equal(PLUGIN_VERSION, '0.8.0')
+test('rename acceptance: README places Configure before migration and names the patch row', async () => {
   const readme = await read('README.md')
-  assert.ok(readme.includes('Version `0.8.0`'), 'README status line names 0.8.0')
-  for (const path of ['README.md', 'docs/reference.md']) {
-    const text = await read(path)
-    for (const field of ['pluginVersion', 'runtimeVersion', 'installedVersion', 'currentVersion']) {
-      assert.ok(text.includes('"' + field + '": "0.8.0"'), `${path} ${field} names 0.8.0`)
-    }
+  const configureAt = readme.indexOf('### Configure')
+  const migrationAt = readme.indexOf(MIGRATION_HEADING)
+  assert.notEqual(configureAt, -1, 'README carries the Configure heading')
+  assert.notEqual(migrationAt, -1, 'README carries the migration heading')
+  assert.ok(configureAt < migrationAt, 'README places Configure before the manual migration')
+  const configure = readme.slice(configureAt, migrationAt)
+  assert.ok(
+    configure.includes('Place one row for Double Take in `$DSH_HOME/profiles/<profile>/cordis.patch.yml`.'),
+    'Configure names the profile patch file and the one-row placement',
+  )
+})
+
+test('rename acceptance: 0.9.0 version mirrors', async () => {
+  const manifest = JSON.parse(await read('package.json'))
+  assert.equal(manifest.version, '0.9.0')
+  assert.equal(PLUGIN_VERSION, '0.9.0')
+  const readme = await read('README.md')
+  assert.ok(readme.includes('Version `0.9.0`'), 'README status line names 0.9.0')
+  const reference = await read('docs/reference.md')
+  for (const field of ['pluginVersion', 'runtimeVersion', 'installedVersion', 'currentVersion']) {
+    assert.ok(reference.includes('"' + field + '": "0.9.0"'), `docs/reference.md ${field} names 0.9.0`)
   }
 })
 
@@ -115,15 +128,17 @@ test('rename acceptance: README migration steps and current docs', async () => {
   assert.ok(section.includes('`OWNER_KEY` does not recognize the old plugin, so both reviewers can run at once'))
   for (const fragment of [
     'dsh plugin --profile <profile> remove dsh-you-should-know',
-    'dsh plugin --profile <profile> add github:PipaGs/dsh-double-take#v0.8.0',
     '`id: you-should-know` -> `id: double-take`',
     '`name: dsh-you-should-know` -> `name: dsh-double-take`',
     'Keep the whole `config` block, including `topicMemory`',
     'Do not add a new row',
+    'The migrated row must carry both `id: double-take` and `name: dsh-double-take`, even if the old row omitted `name`.',
     'Restart the DSH host or reload the profile, then reload the browser page',
   ]) {
     assert.ok(section.includes(fragment), `migration section states: ${fragment}`)
   }
+  assert.ok(section.includes('Install from GitHub'), 'migration section points to the install command above')
+  assert.equal(section.includes('0.8.0'), false, 'migration section stays version-neutral')
   assert.ok(readme.includes('*You Should Know*'), 'Claude Code feature name stays')
   assert.equal((await read('docs/reference.md')).includes('you-should-know'), false)
   assert.equal(outsideMigration(readme).includes('you-should-know'), false)

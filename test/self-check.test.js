@@ -23,6 +23,7 @@ const EXPECTED_ROUTES = [
   ['config', '/api/dsh-double-take/config', ['GET', 'HEAD', 'POST'], 'buffered'],
   ['update', '/api/dsh-double-take/update', ['GET', 'HEAD', 'POST'], 'buffered'],
   ['self-check', '/api/dsh-double-take/self-check', ['GET', 'HEAD'], 'buffered'],
+  ['metrics', '/api/dsh-double-take/metrics', ['GET', 'HEAD'], 'buffered'],
 ]
 
 const ALL_HANDLERS = Object.fromEntries(ROUTE_CAPABILITIES.map((capability) => [capability.name, () => {}]))
@@ -85,11 +86,15 @@ test('the capability view reports names, methods, and whether a handler is regis
   assert.equal(byName['self-check'].registered, true)
   assert.equal(byName.explain.registered, false)
   assert.deepEqual(byName.session.methods, ['GET', 'HEAD', 'POST'])
+  assert.equal(byName.metrics.registered, false)
+  const metricsView = routeCapabilityView({ metrics: () => {} }).find((entry) => entry.name === 'metrics')
+  assert.equal(metricsView.registered, true)
+  assert.deepEqual(metricsView.methods, ['GET', 'HEAD'])
 })
 
 test('capability flags derive from the registered handlers and name every shipped feature', () => {
   const capabilities = buildCapabilities(ALL_HANDLERS)
-  assert.deepEqual(Object.keys(capabilities).sort(), ['adaptiveBudget', 'episodeTrigger', 'evidence', 'explain', 'feedback', 'recentCheckDiagnostics', 'updateChecker'])
+  assert.deepEqual(Object.keys(capabilities).sort(), ['adaptiveBudget', 'episodeTrigger', 'evidence', 'explain', 'feedback', 'localMetrics', 'recentCheckDiagnostics', 'updateChecker'])
   assert.equal(capabilities.recentCheckDiagnostics, false, 'the opt-in defaults off')
   assert.equal(buildCapabilities(ALL_HANDLERS, { recentCheckDiagnostics: true }).recentCheckDiagnostics, true)
   assert.equal(capabilities.feedback, true)
@@ -98,10 +103,34 @@ test('capability flags derive from the registered handlers and name every shippe
   assert.equal(capabilities.evidence, true)
   assert.equal(capabilities.episodeTrigger, true)
   assert.equal(capabilities.adaptiveBudget, true)
+  assert.equal(capabilities.localMetrics, true)
   const partial = buildCapabilities({ notes: () => {} })
   assert.equal(partial.explain, false)
   assert.equal(partial.feedback, false)
   assert.equal(partial.updateChecker, false)
+  assert.equal(partial.localMetrics, false)
+})
+
+test('the self-check payload includes and requires the local metrics route for health', () => {
+  const payload = build()
+  assert.equal(payload.routes.length, 10)
+  const metricsRoute = payload.routes.find((entry) => entry.name === 'metrics')
+  assert.deepEqual(metricsRoute.methods, ['GET', 'HEAD'])
+  assert.equal(metricsRoute.registered, true)
+  assert.equal(payload.capabilities.localMetrics, true)
+  assert.equal(payload.healthy, true)
+
+  const withoutMetrics = { ...ALL_HANDLERS }
+  delete withoutMetrics.metrics
+  const partial = build({ handlers: withoutMetrics })
+  assert.equal(partial.routes.length, 10)
+  assert.equal(partial.routes.find((entry) => entry.name === 'metrics').registered, false)
+  assert.equal(partial.capabilities.localMetrics, false)
+  assert.equal(partial.healthy, false, 'a missing metrics handler must not read as healthy')
+
+  const withoutNotes = { ...ALL_HANDLERS }
+  delete withoutNotes.notes
+  assert.equal(build({ handlers: withoutNotes }).healthy, false, 'healthy still requires every route')
 })
 
 test('the self-check payload returns only allowed fields', () => {

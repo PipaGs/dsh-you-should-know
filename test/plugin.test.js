@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
-import { apply, name } from '../lib/index.js'
+import { Config, apply, name } from '../lib/index.js'
 import { createFetchHandlers, createRequestHandlers } from '../lib/core.js'
+import { createMetricsAccumulator, emptyMetrics, parseMetrics } from '../lib/metrics.js'
 import { TAG_DISCOVERY_COMMAND } from '../lib/update.js'
 
 /** One realistic git ls-remote --tags --refs stdout body. */
@@ -109,6 +110,16 @@ function appendTurn(session, turn, answer) {
 
 function settle() {
   return new Promise((resolve) => setImmediate(resolve))
+}
+
+async function waitFor(predicate, message, timeoutMs = 1000) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const value = await predicate()
+    if (value) return value
+    if (Date.now() >= deadline) throw new Error(message)
+    await settle()
+  }
 }
 
 test('the plugin exports the package name', () => {
@@ -344,6 +355,7 @@ test('the plugin registers its browser routes on the connection Fetch carrier', 
     '/api/dsh-double-take/dismiss',
     '/api/dsh-double-take/explain',
     '/api/dsh-double-take/history',
+    '/api/dsh-double-take/metrics',
     '/api/dsh-double-take/notes',
     '/api/dsh-double-take/self-check',
     '/api/dsh-double-take/session',
@@ -378,6 +390,12 @@ test('the plugin registers its browser routes on the connection Fetch carrier', 
   assert.deepEqual(selfCheck.methods, ['GET', 'HEAD'])
   assert.equal(selfCheck.requestBody, 'buffered')
   assert.equal(typeof selfCheck.fetch, 'function')
+
+  const metrics = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/metrics')
+  assert.notEqual(metrics, undefined)
+  assert.deepEqual(metrics.methods, ['GET', 'HEAD'])
+  assert.equal(metrics.requestBody, 'buffered')
+  assert.equal(typeof metrics.fetch, 'function')
   harness.disposeAll()
 })
 
@@ -396,19 +414,20 @@ test('the authenticated self-check route reports only the bounded running plugin
   const body = await response.json()
   assert.equal(body.ok, true)
   assert.equal(body.authTransport, 'host-authenticated-connection')
-  assert.equal(body.pluginVersion, '0.8.0')
-  assert.equal(body.runtimeVersion, '0.8.0')
-  assert.equal(body.installedVersion, '0.8.0')
+  assert.equal(body.pluginVersion, '0.9.0')
+  assert.equal(body.runtimeVersion, '0.9.0')
+  assert.equal(body.installedVersion, '0.9.0')
   assert.equal(body.runtimeStatus, 'idle')
   assert.equal(body.reviewerMode, 'balanced')
   assert.equal(body.healthy, true)
-  assert.deepEqual(body.routes.map((entry) => entry.name), ['notes', 'history', 'dismiss', 'status', 'session', 'explain', 'config', 'update', 'self-check'])
+  assert.deepEqual(body.routes.map((entry) => entry.name), ['notes', 'history', 'dismiss', 'status', 'session', 'explain', 'config', 'update', 'self-check', 'metrics'])
   assert.equal(body.routes.every((entry) => entry.registered === true), true)
-  assert.deepEqual(Object.keys(body.capabilities).sort(), ['adaptiveBudget', 'episodeTrigger', 'evidence', 'explain', 'feedback', 'recentCheckDiagnostics', 'updateChecker'])
+  assert.deepEqual(Object.keys(body.capabilities).sort(), ['adaptiveBudget', 'episodeTrigger', 'evidence', 'explain', 'feedback', 'localMetrics', 'recentCheckDiagnostics', 'updateChecker'])
   assert.equal(body.capabilities.recentCheckDiagnostics, false)
   assert.equal(body.capabilities.feedback, true)
   assert.equal(body.capabilities.explain, true)
   assert.equal(body.capabilities.updateChecker, true)
+  assert.equal(body.capabilities.localMetrics, true)
   assert.equal(typeof body.update.currentVersion, 'string')
 
   // No route may leak conversation-derived or prompt-derived fields.
@@ -1118,6 +1137,7 @@ test('the config route is writable and persists the row through the settings ser
       dismissedUpdateVersion: '',
       recentCheckDiagnostics: false,
       topicMemory: '{"version":1,"topics":[],"seen":[]}',
+      localMetrics: JSON.stringify(emptyMetrics()),
       provider: 'deepseek-official',
       model: 'deepseek-flash',
     },
@@ -1266,6 +1286,73 @@ test('a volatile config edit reaches the update state without a remount', async 
   harness.disposeAll()
 })
 
+test('metrics-only volatile updates do not re-arm update discovery while a preference change does', async () => {
+  const shellAttempts = []
+  const shell = {
+    resolve(request) {
+      return { ...request, onExpiry: 'kill' }
+    },
+    async execute(request) {
+      shellAttempts.push(request)
+      return {
+        result: async () => ({
+          exitCode: 1,
+          signal: null,
+          timedOut: false,
+          aborted: false,
+          timeoutMs: 1000,
+          stdout: { text: '', truncated: false },
+          stderr: { text: 'discovery failed', truncated: false },
+        }),
+      }
+    },
+  }
+  const updates = []
+  const rawConfig = { provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1 }
+  let harness
+  const settings = {
+    async update(key, patch) {
+      updates.push({ key, patch })
+      Object.assign(rawConfig, patch)
+      for (const entry of harness.listeners) {
+        if (entry.eventName === 'loader/volatile-update') entry.listener()
+      }
+    },
+    async replace() {},
+  }
+  harness = makeCtx({ llm: makeLlm(['{"note":null,"importance":null}']), shell, settings })
+  try {
+    apply(harness.ctx, rawConfig)
+    harness.runInjections()
+    const updateRoute = harness.fetchRoutes.find((candidate) => candidate.path === '/api/dsh-double-take/update')
+    assert.notEqual(updateRoute, undefined)
+    const updateStatus = async () => {
+      const response = await updateRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/update', { method: 'GET' }))
+      return (await response.json()).update
+    }
+    await waitFor(() => shellAttempts.length === 1, 'the startup discovery did not run')
+    await waitFor(async () => (await updateStatus()).lastResult === 'failed', 'the startup discovery failure did not settle')
+
+    const sessionListener = listenerOf(harness, 'session/event')
+    const session = sessionWith('metrics-update-loop', 1, 'done')
+    sessionListener(session, session.lastEvent)
+    const metricsWrites = () => updates.filter((update) => update.patch.localMetrics !== undefined)
+    await waitFor(() => metricsWrites().some((update) => {
+      const snapshot = parseMetrics(update.patch.localMetrics)
+      return snapshot.reviews.jobs === 1 && snapshot.reviews.outcomes.silent === 1
+    }), 'the silent review did not persist its metrics')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.ok(metricsWrites().length >= 1, 'the silent review issued metrics updates')
+    assert.equal(shellAttempts.length, 1, 'metrics-only notifications must not start another discovery attempt')
+
+    await settings.update('double-take', { updateBehavior: 'notify-only' })
+    await waitFor(() => shellAttempts.length === 2, 'a real update preference change must re-arm immediate discovery')
+    await waitFor(async () => (await updateStatus()).lastResult === 'failed', 'the re-armed discovery failure did not settle')
+  } finally {
+    harness.disposeAll()
+  }
+})
+
 test('the full-config rule Add round-trips through the config route without resetting volatile fields', async () => {
   const updates = []
   const llm = installedDeepSeekLlm([
@@ -1323,12 +1410,28 @@ test('the full-config rule Add round-trips through the config route without rese
       }))
       assert.equal(dismissed.status, 200)
     }
-    assert.equal(updates.length, 3, 'each delivered note records one durable update')
-    for (const update of updates) {
+    await settle()
+    const topicUpdates = updates.filter((update) => update.patch && Object.keys(update.patch).length === 1 && update.patch.topicMemory !== undefined)
+    const metricsUpdates = updates.filter((update) => update.patch && Object.keys(update.patch).length === 1 && update.patch.localMetrics !== undefined)
+    assert.equal(topicUpdates.length, 3, 'each delivered note records one durable update')
+    for (const update of topicUpdates) {
       assert.equal(update.key, 'double-take')
       assert.deepEqual(Object.keys(update.patch), ['topicMemory'])
     }
-    const durableBlob = updates[updates.length - 1].patch.topicMemory
+    assert.ok(metricsUpdates.length > 0, 'delivering notes also writes metrics through merge-only updates')
+    for (const update of metricsUpdates) {
+      assert.equal(update.key, 'double-take')
+      assert.deepEqual(Object.keys(update.patch), ['localMetrics'])
+      assert.equal(JSON.parse(update.patch.localMetrics).version, 1)
+    }
+    assert.equal(updates.length, topicUpdates.length + metricsUpdates.length, 'no other update shape was written before the config save')
+    for (const update of updates) assert.equal('replaced' in update, false)
+    const durableBlob = topicUpdates[topicUpdates.length - 1].patch.topicMemory
+    const latestMetricsBlob = metricsUpdates[metricsUpdates.length - 1].patch.localMetrics
+    const latestMetrics = parseMetrics(latestMetricsBlob)
+    assert.equal(latestMetrics.reviews.jobs, 3)
+    assert.equal(latestMetrics.notes.shown, 3)
+    assert.equal(latestMetrics.notes.dismissed, 3)
     updates.length = 0
     const sentence = 'Skip findings that are not relevant to the current change.'
     const pending = await (await notesRoute.fetch(new Request(notesUrl('s1'), { method: 'GET' }))).json()
@@ -1374,6 +1477,7 @@ test('the full-config rule Add round-trips through the config route without rese
         dismissedUpdateVersion: '',
         recentCheckDiagnostics: true,
         topicMemory: durableBlob,
+        localMetrics: latestMetricsBlob,
         ...fields,
       },
     }], 'the automatic config write preserves every volatile field and sends criticalOnly')
@@ -1418,6 +1522,7 @@ test('an automatic settings.replace preserves topicMemory through preserveFields
     assert.equal(updates[0].replaced, true)
     assert.equal(updates[0].key, 'double-take')
     assert.equal(updates[0].section.topicMemory, seeded, 'the automatic replace carries the current durable blob')
+    assert.equal(updates[0].section.localMetrics, JSON.stringify(emptyMetrics()), 'the replace also carries the current metrics blob')
   } finally {
     harness.disposeAll()
   }
@@ -1443,10 +1548,20 @@ test('knew_it and delivery write topicMemory through settings.update merge and f
     listener(session, session.lastEvent)
     await settle()
 
-    assert.equal(writes.length, 1, 'delivery records one durable write')
-    assert.equal(writes[0].key, 'double-take')
-    assert.deepEqual(Object.keys(writes[0].patch), ['topicMemory'], 'delivery merges only the durable blob')
-    const delivered = JSON.parse(writes[0].patch.topicMemory)
+    const topicWrites = () => writes.filter((write) => write.patch && Object.keys(write.patch).length === 1 && write.patch.topicMemory !== undefined)
+    const assertMergeOnlyWrites = () => {
+      for (const write of writes) {
+        assert.equal(write.key, 'double-take')
+        assert.equal(Object.keys(write.patch).length, 1)
+        assert.ok(Object.hasOwn(write.patch, 'topicMemory') || Object.hasOwn(write.patch, 'localMetrics'), 'settings.update only merges one persisted field')
+      }
+    }
+    const deliveredTopic = topicWrites()
+    assert.equal(deliveredTopic.length, 1, 'delivery records one durable topic write')
+    assertMergeOnlyWrites()
+    assert.equal(deliveredTopic[0].key, 'double-take')
+    assert.deepEqual(Object.keys(deliveredTopic[0].patch), ['topicMemory'], 'delivery merges only the durable blob')
+    const delivered = JSON.parse(deliveredTopic[0].patch.topicMemory)
     assert.equal(delivered.version, 1)
     assert.equal(delivered.seen.length, 1)
     assert.deepEqual(delivered.topics, [])
@@ -1462,14 +1577,17 @@ test('knew_it and delivery write topicMemory through settings.update merge and f
     }))
     assert.deepEqual(await resolved.json(), { ok: true, resolved: true, resolution: 'knew_it' })
 
-    assert.equal(writes.length, 2, 'knew_it records one durable write')
-    assert.equal(writes[1].key, 'double-take')
-    assert.deepEqual(Object.keys(writes[1].patch), ['topicMemory'])
-    const acknowledged = JSON.parse(writes[1].patch.topicMemory)
+    const afterKnew = topicWrites()
+    assert.equal(afterKnew.length, 2, 'knew_it records one durable topic write')
+    assertMergeOnlyWrites()
+    const acknowledgedWrite = afterKnew[1]
+    assert.equal(acknowledgedWrite.key, 'double-take')
+    assert.deepEqual(Object.keys(acknowledgedWrite.patch), ['topicMemory'])
+    const acknowledged = JSON.parse(acknowledgedWrite.patch.topicMemory)
     assert.equal(acknowledged.version, 1)
     assert.equal(acknowledged.topics.length, 1)
     assert.ok(acknowledged.topics[0].tokens.includes('cache'))
-    assert.equal(writes[1].patch.topicMemory.includes('cache invalidation race corrupts reads'), false, 'the durable blob stores reconstructable topic words but not the full note text or excerpt')
+    assert.equal(acknowledgedWrite.patch.topicMemory.includes('cache invalidation race corrupts reads'), false, 'the durable blob stores reconstructable topic words but not the full note text or excerpt')
   } finally {
     harness.disposeAll()
   }
@@ -1501,5 +1619,506 @@ test('knew_it and delivery write topicMemory through settings.update merge and f
     assert.deepEqual(await resolved.json(), { ok: true, resolved: true, resolution: 'knew_it' })
   } finally {
     rejecting.disposeAll()
+  }
+})
+
+test('apply seeds localMetrics from the raw stored value and writes merge-only updates after the first review', async () => {
+  const seed = createMetricsAccumulator('', { now: () => 1000 })
+  seed.recordReviewJob()
+  const seededBlob = seed.serialized()
+  const seeded = parseMetrics(seededBlob)
+  assert.equal(seeded.reviews.jobs, 1)
+  const updates = []
+  const replaces = []
+  const settings = {
+    update(key, patch) {
+      updates.push({ key, patch })
+      return Promise.resolve()
+    },
+    replace(key, section) {
+      replaces.push({ key, section })
+      return Promise.resolve()
+    },
+  }
+  const harness = makeCtx({
+    llm: makeLlm(['{"note":"The cache invalidation race corrupts reads.","importance":"high"}']),
+    settings,
+  })
+  try {
+    apply(harness.ctx, { provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1, localMetrics: seededBlob })
+    harness.runInjections()
+    assert.equal(updates.length, 0, 'construction seeds metrics without writing')
+    assert.equal(replaces.length, 0)
+    const listener = listenerOf(harness, 'session/event')
+    const session = sessionWith('seed1', 1, 'done')
+    listener(session, session.lastEvent)
+    const latest = await waitFor(() => {
+      const metricsWrites = updates.filter((update) => update.patch && Object.keys(update.patch).length === 1 && update.patch.localMetrics !== undefined)
+      if (metricsWrites.length === 0) return undefined
+      const parsed = parseMetrics(metricsWrites[metricsWrites.length - 1].patch.localMetrics)
+      return parsed.notes.shown === 1 ? parsed : undefined
+    }, 'the first review must eventually write the accumulated metrics')
+    await settle()
+    assert.equal(replaces.length, 0, 'metric writes never replace the row')
+    assert.equal(latest.reviews.jobs, seeded.reviews.jobs + 1, 'the raw stored job count seeds the engine accumulator')
+    assert.equal(latest.notes.shown, 1)
+    assert.equal(latest.since, seeded.since)
+    assert.ok(latest.updatedAt > seeded.updatedAt, 'the new write uses the engine time, not the seed timestamp')
+    for (const update of updates) {
+      assert.equal(update.key, 'double-take')
+      const keys = Object.keys(update.patch)
+      assert.equal(keys.length, 1)
+      assert.ok(keys[0] === 'localMetrics' || keys[0] === 'topicMemory', 'settings.update merges exactly one field')
+    }
+  } finally {
+    harness.disposeAll()
+  }
+})
+
+test('apply ignores an invalid stored localMetrics value and writes a fresh valid blob after the next review', async () => {
+  const updates = []
+  const replaces = []
+  const settings = {
+    update(key, patch) {
+      updates.push({ key, patch })
+      return Promise.resolve()
+    },
+    replace(key, section) {
+      replaces.push({ key, section })
+      return Promise.resolve()
+    },
+  }
+  const harness = makeCtx({
+    llm: makeLlm(['{"note":"The cache invalidation race corrupts reads.","importance":"high"}']),
+    settings,
+  })
+  try {
+    apply(harness.ctx, { provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1, localMetrics: '{not-json' })
+    harness.runInjections()
+    assert.equal(updates.length, 0, 'invalid stored text is not rewritten at construction')
+    const listener = listenerOf(harness, 'session/event')
+    const session = sessionWith('seed2', 1, 'done')
+    listener(session, session.lastEvent)
+    const blob = await waitFor(() => {
+      const metricsWrites = updates.filter((update) => update.patch && Object.keys(update.patch).length === 1 && update.patch.localMetrics !== undefined)
+      if (metricsWrites.length === 0) return undefined
+      const candidate = metricsWrites[metricsWrites.length - 1].patch.localMetrics
+      return parseMetrics(candidate).notes.shown === 1 ? candidate : undefined
+    }, 'the review must overwrite invalid stored metrics with a valid blob')
+    await settle()
+    assert.equal(replaces.length, 0)
+    assert.equal(JSON.parse(blob).version, 1)
+    const parsed = parseMetrics(blob)
+    assert.equal(parsed.reviews.jobs, 1)
+    assert.equal(parsed.reviews.calls, 1)
+    assert.equal(parsed.notes.shown, 1)
+    assert.equal(parsed.reviews.outcomes.noted, 1)
+    for (const update of updates) {
+      assert.equal(update.key, 'double-take')
+      const keys = Object.keys(update.patch)
+      assert.equal(keys.length, 1)
+      assert.ok(keys[0] === 'localMetrics' || keys[0] === 'topicMemory')
+    }
+  } finally {
+    harness.disposeAll()
+  }
+})
+
+test('Config normalizes an oversized stored localMetrics value and apply activates with zero metrics', async () => {
+  const updates = []
+  const settings = {
+    update(key, patch) {
+      updates.push({ key, patch })
+      return Promise.resolve()
+    },
+    replace() {
+      return Promise.resolve()
+    },
+  }
+  const validated = Config({
+    provider: 'p',
+    model: 'm',
+    minDeltaChars: 0,
+    cooldownTurns: 1,
+    autoCheckUpdates: false,
+    localMetrics: 'x'.repeat(4097),
+  })
+  assert.equal(validated.localMetrics.get(), '')
+  const harness = makeCtx({ llm: makeLlm([]), settings })
+  try {
+    apply(harness.ctx, validated)
+    harness.runInjections()
+    const metricsRoute = harness.fetchRoutes.find((candidate) => candidate.path === '/api/dsh-double-take/metrics')
+    assert.notEqual(metricsRoute, undefined, 'plugin activation registers the metrics route')
+    const response = await metricsRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/metrics', { method: 'GET' }))
+    assert.equal(response.status, 200)
+    const body = await response.json()
+    assert.equal(body.ok, true)
+    assert.deepEqual(body.metrics, emptyMetrics())
+    assert.equal(updates.length, 0)
+  } finally {
+    harness.disposeAll()
+  }
+})
+
+test('apply serializes metrics, topicMemory, and config writes in submission order and drains a coalesced metrics blob after the config replace', async () => {
+  const calls = []
+  const settings = {
+    update(key, patch) {
+      calls.push({ kind: 'update', key, patch })
+      return new Promise((resolve) => { calls[calls.length - 1].resolve = resolve })
+    },
+    replace(key, section) {
+      calls.push({ kind: 'replace', key, section })
+      return new Promise((resolve) => { calls[calls.length - 1].resolve = resolve })
+    },
+  }
+  const harness = makeCtx({
+    llm: makeLlm(['{"note":"The cache invalidation race corrupts reads.","importance":"high"}']),
+    settings,
+  })
+  try {
+    apply(harness.ctx, { provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1 })
+    harness.runInjections()
+    const listener = listenerOf(harness, 'session/event')
+    const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/notes')
+    const configRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/config')
+    const notesUrl = 'http://127.0.0.1/api/dsh-double-take/notes?sessionId=q1'
+    const session = sessionWith('q1', 1, 'done')
+    listener(session, session.lastEvent)
+    await waitFor(() => calls.length === 1, 'the first metric mutation starts one settings.update')
+    assert.equal(calls[0].kind, 'update')
+    assert.equal(calls[0].key, 'double-take')
+    assert.deepEqual(Object.keys(calls[0].patch), ['localMetrics'])
+    await waitFor(async () => {
+      const listed = await (await notesRoute.fetch(new Request(notesUrl, { method: 'GET' }))).json()
+      return listed.notes.length === 1
+    }, 'the review delivers its note while the first metrics write is pending')
+    await settle()
+    await settle()
+    assert.equal(calls.length, 1, 'later metric mutations coalesce behind the in-flight write')
+
+    const configPromise = configRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/config', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'automatic', maxTokens: 300 }),
+    }))
+    let configSettled = false
+    configPromise.then(() => { configSettled = true })
+    await settle()
+    await settle()
+    assert.equal(calls.length, 1, 'the config replace queues behind the pending metrics and topic writes')
+
+    calls[0].resolve()
+    await waitFor(() => calls.length >= 2, 'the queued topic write starts after the metrics write succeeds')
+    assert.equal(calls[1].kind, 'update')
+    assert.equal(calls[1].key, 'double-take')
+    assert.deepEqual(Object.keys(calls[1].patch), ['topicMemory'])
+    assert.equal(calls.length, 2, 'the config replace waits while the topic write is in flight')
+    calls[1].resolve()
+
+    await waitFor(() => calls.length >= 3, 'the queued config replace starts after topicMemory succeeds')
+    assert.equal(calls[2].kind, 'replace')
+    assert.equal(calls[2].key, 'double-take')
+    const section = calls[2].section
+    assert.equal(section.maxTokens, 300)
+    assert.equal(section.topicMemory, calls[1].patch.topicMemory, 'preserveFields reads the latest durable topic memory inside the slot')
+    const configMetricsBlob = section.localMetrics
+    const configMetrics = parseMetrics(configMetricsBlob)
+    assert.equal(configMetrics.reviews.jobs, 1)
+    assert.equal(configMetrics.notes.shown, 1)
+    await settle()
+    assert.equal(configSettled, false, 'the config response waits for its settings.replace')
+
+    calls[2].resolve()
+    const configResponse = await configPromise
+    assert.equal(configResponse.status, 200)
+    const configBody = await configResponse.json()
+    assert.equal(configBody.ok, true)
+    assert.equal(configBody.config.maxTokens, 300)
+    await waitFor(() => calls.length >= 4, 'the metrics blob coalesced during the replace is written after it')
+    assert.equal(calls[3].kind, 'update')
+    assert.equal(calls[3].key, 'double-take')
+    assert.deepEqual(Object.keys(calls[3].patch), ['localMetrics'])
+    assert.equal(calls[3].patch.localMetrics, configMetricsBlob)
+    calls[3].resolve()
+    await settle()
+    assert.equal(calls.length, 4)
+  } finally {
+    harness.disposeAll()
+  }
+})
+
+test('apply persists a metric mutation made during an in-flight config replace and keeps it in the engine snapshot after updateConfig', async () => {
+  let blockReplace = false
+  let releaseReplace
+  const updates = []
+  const replaces = []
+  const settings = {
+    update(key, patch) {
+      updates.push({ key, patch })
+      return Promise.resolve()
+    },
+    replace(key, section) {
+      replaces.push({ key, section })
+      if (blockReplace) return new Promise((resolve) => { releaseReplace = resolve })
+      return Promise.resolve()
+    },
+  }
+  const harness = makeCtx({
+    llm: makeLlm(['{"note":"The cache invalidation race corrupts reads.","importance":"high"}']),
+    settings,
+  })
+  try {
+    apply(harness.ctx, { provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1 })
+    harness.runInjections()
+    const listener = listenerOf(harness, 'session/event')
+    const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/notes')
+    const dismissRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/dismiss')
+    const configRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/config')
+    const session = sessionWith('m1', 1, 'done')
+    listener(session, session.lastEvent)
+    const metricsUpdates = () => updates.filter((update) => update.patch && Object.keys(update.patch).length === 1 && update.patch.localMetrics !== undefined)
+    await waitFor(() => metricsUpdates().some((update) => parseMetrics(update.patch.localMetrics).notes.shown === 1), 'review metrics are persisted before the config replace')
+    await settle()
+    await settle()
+    for (const update of updates) {
+      assert.equal(update.key, 'double-take')
+      const keys = Object.keys(update.patch)
+      assert.equal(keys.length, 1)
+      assert.ok(keys[0] === 'localMetrics' || keys[0] === 'topicMemory')
+    }
+
+    const listed = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/notes?sessionId=m1', { method: 'GET' }))).json()
+    assert.equal(listed.notes.length, 1)
+    const beforeReplace = metricsUpdates()[metricsUpdates().length - 1].patch.localMetrics
+    assert.equal(parseMetrics(beforeReplace).notes.shown, 1)
+    assert.equal(parseMetrics(beforeReplace).notes.thanks, 0)
+
+    blockReplace = true
+    const configPromise = configRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/config', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'automatic', maxTokens: 300 }),
+    }))
+    let configSettled = false
+    configPromise.then(() => { configSettled = true })
+    await waitFor(() => replaces.length === 1, 'the config replace starts')
+    assert.equal(parseMetrics(replaces[0].section.localMetrics).notes.shown, 1)
+    assert.equal(parseMetrics(replaces[0].section.localMetrics).notes.thanks, 0)
+    const updatesBeforeMutation = updates.length
+
+    const resolved = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: 'm1', noteId: listed.notes[0].id, action: 'thanks' }),
+    }))
+    assert.equal(resolved.status, 200)
+    assert.equal((await resolved.json()).resolution, 'thanks')
+    await settle()
+    await settle()
+    assert.equal(replaces.length, 1, 'the config write is still in flight')
+    assert.equal(updates.length, updatesBeforeMutation, 'metric persistence waits behind the in-flight config write')
+    assert.equal(configSettled, false)
+
+    releaseReplace()
+    const configResponse = await configPromise
+    assert.equal(configResponse.status, 200)
+    assert.equal((await configResponse.json()).config.maxTokens, 300)
+    await waitFor(() => metricsUpdates().some((update) => parseMetrics(update.patch.localMetrics).notes.thanks === 1), 'the queued metrics update writes the mutation made during the replace')
+    const afterMutation = metricsUpdates().find((update) => parseMetrics(update.patch.localMetrics).notes.thanks === 1)
+    assert.equal(afterMutation.key, 'double-take')
+    assert.deepEqual(Object.keys(afterMutation.patch), ['localMetrics'])
+    const mutated = parseMetrics(afterMutation.patch.localMetrics)
+    assert.equal(mutated.notes.shown, 1)
+    assert.equal(mutated.notes.thanks, 1)
+    assert.equal(mutated.reviews.jobs, 1)
+    await settle()
+    await settle()
+
+    blockReplace = false
+    const second = await configRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/config', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'automatic', maxTokens: 301 }),
+    }))
+    assert.equal(second.status, 200)
+    assert.equal(replaces.length, 2)
+    const secondMetrics = parseMetrics(replaces[1].section.localMetrics)
+    assert.equal(secondMetrics.notes.shown, 1)
+    assert.equal(secondMetrics.notes.thanks, 1, 'the engine snapshot retains the mutation after updateConfig')
+    assert.equal((await second.json()).config.maxTokens, 301)
+  } finally {
+    harness.disposeAll()
+  }
+})
+
+test('apply recovers metrics persistence after a read-only settings.update rejects or throws, without unhandled rejections', async () => {
+  const unhandled = []
+  const onUnhandled = (reason) => { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    for (const mode of ['reject', 'throw']) {
+      let failWrites = true
+      const updates = []
+      const settings = {
+        update(key, patch) {
+          if (failWrites) {
+            if (mode === 'throw') throw new Error('read-only')
+            return Promise.reject(new Error('read-only'))
+          }
+          updates.push({ key, patch })
+          return Promise.resolve()
+        },
+        replace() { return Promise.resolve() },
+      }
+      const harness = makeCtx({
+        llm: makeLlm(['{"note":"A read-only finding still reaches the card.","importance":"high"}']),
+        settings,
+      })
+      try {
+        apply(harness.ctx, { provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1 })
+        harness.runInjections()
+        const listener = listenerOf(harness, 'session/event')
+        const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/notes')
+        const dismissRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/dismiss')
+        const session = sessionWith('readonly-' + mode, 1, 'done')
+        listener(session, session.lastEvent)
+        await settle()
+        await settle()
+        await settle()
+        const listed = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/notes?sessionId=' + session.id, { method: 'GET' }))).json()
+        assert.equal(listed.notes.length, 1, 'the review still delivers a note when settings.update ' + (mode === 'throw' ? 'throws' : 'rejects'))
+        assert.equal(updates.length, 0)
+        failWrites = false
+        const resolved = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId: session.id, noteId: listed.notes[0].id, action: 'thanks' }),
+        }))
+        assert.equal(resolved.status, 200)
+        assert.deepEqual(await resolved.json(), { ok: true, resolved: true, resolution: 'thanks' })
+        await waitFor(() => updates.some((update) => update.patch && Object.keys(update.patch).length === 1 && update.patch.localMetrics !== undefined && parseMetrics(update.patch.localMetrics).notes.thanks === 1), 'the next metric mutation retries after ' + (mode === 'throw' ? 'a thrown' : 'a rejected') + ' read-only write')
+        const metricWrites = updates.filter((update) => update.patch && Object.keys(update.patch).length === 1 && update.patch.localMetrics !== undefined)
+        const retried = metricWrites[metricWrites.length - 1]
+        assert.equal(retried.key, 'double-take')
+        const parsed = parseMetrics(retried.patch.localMetrics)
+        assert.equal(parsed.notes.shown, 1)
+        assert.equal(parsed.notes.thanks, 1)
+        assert.equal(parsed.reviews.jobs, 1)
+        await settle()
+        assert.deepEqual(unhandled, [], 'a read-only settings.update must not leave an unhandled rejection')
+      } finally {
+        harness.disposeAll()
+      }
+    }
+  } finally {
+    process.removeListener('unhandledRejection', onUnhandled)
+  }
+})
+
+test('apply leaves metrics persistence unavailable when settings cannot update and reviews still work', async () => {
+  for (const mode of ['missing', 'no-update']) {
+    const llm = makeLlm(['{"note":"A finding still reaches the card without settings.","importance":"high"}'])
+    const services = { llm }
+    if (mode === 'no-update') services.settings = { replace() { throw new Error('metrics must never call replace') } }
+    const harness = makeCtx(services)
+    try {
+      apply(harness.ctx, { provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1 })
+      harness.runInjections()
+      const listener = listenerOf(harness, 'session/event')
+      const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/notes')
+      const dismissRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/dismiss')
+      const configRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/config')
+      const session = sessionWith('unavailable-' + mode, 1, 'done')
+      listener(session, session.lastEvent)
+      await settle()
+      await settle()
+      const listed = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/notes?sessionId=' + session.id, { method: 'GET' }))).json()
+      assert.equal(listed.notes.length, 1)
+      const resolved = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: session.id, noteId: listed.notes[0].id, action: 'thanks' }),
+      }))
+      assert.equal(resolved.status, 200)
+      assert.equal((await resolved.json()).resolution, 'thanks')
+      const configRead = await configRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/config', { method: 'GET' }))
+      assert.equal(configRead.status, 200)
+      assert.equal((await configRead.json()).writable, false)
+    } finally {
+      harness.disposeAll()
+    }
+  }
+})
+
+test('update-checker persistence stays outside the serialized row writer', async () => {
+  const calls = []
+  let releaseMetrics
+  const settings = {
+    update(key, patch) {
+      calls.push({ key, patch })
+      if (patch && Object.keys(patch).length === 1 && patch.localMetrics !== undefined && releaseMetrics === undefined) {
+        return new Promise((resolve) => { releaseMetrics = resolve })
+      }
+      return Promise.resolve()
+    },
+    replace(key, section) {
+      calls.push({ key, section, replaced: true })
+      return Promise.resolve()
+    },
+  }
+  const shell = {
+    resolve(request) {
+      return { ...request, onExpiry: 'kill' }
+    },
+    async execute() {
+      return {
+        result: async () => ({
+          exitCode: 0,
+          signal: null,
+          timedOut: false,
+          aborted: false,
+          timeoutMs: 1000,
+          stdout: { text: updateTagListing('v9.9.9'), truncated: false },
+          stderr: { text: '', truncated: false },
+        }),
+      }
+    },
+  }
+  const harness = makeCtx({
+    llm: makeLlm(['{"note":"The cache invalidation race corrupts reads.","importance":"high"}']),
+    shell,
+    settings,
+  })
+  try {
+    apply(harness.ctx, { provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1, autoCheckUpdates: false })
+    harness.runInjections()
+    const listener = listenerOf(harness, 'session/event')
+    const session = sessionWith('update1', 1, 'done')
+    listener(session, session.lastEvent)
+    await waitFor(() => releaseMetrics !== undefined, 'the first localMetrics write is in flight')
+    const updateRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/update')
+    const response = await updateRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/update', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'check' }),
+    }))
+    assert.equal(response.status, 200)
+    const body = await response.json()
+    assert.equal(body.ok, true)
+    assert.equal(body.result, 'update-available')
+    const checkerWrite = calls.find((call) => call.patch && call.patch.lastSeenLatestVersion === 'v9.9.9')
+    assert.ok(checkerWrite, 'the update check persists its version while the metrics write is still pending')
+    assert.equal(checkerWrite.key, 'double-take')
+    assert.deepEqual(Object.keys(checkerWrite.patch), ['lastSeenLatestVersion'])
+    await settle()
+    assert.ok(releaseMetrics !== undefined, 'the metrics write stayed pending while the update check finished')
+    releaseMetrics()
+    await settle()
+    await settle()
+    await settle()
+  } finally {
+    harness.disposeAll()
   }
 })
