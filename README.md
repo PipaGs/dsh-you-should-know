@@ -8,7 +8,7 @@ A quiet, **human-only** second-opinion watcher for [DeepSeek Harness](https://gi
 
 A separate reviewer model reads each completed root turn and shows a dismissible note card above the composer when the human likely missed something important; nothing enters the agent's context.
 
-The intent mirrors Claude Code's *You Should Know*. Version `0.9.1`, MIT. Deep contracts live in [docs/reference.md](./docs/reference.md).
+The intent mirrors Claude Code's *You Should Know*. Version `0.9.2`, MIT. Deep contracts live in [docs/reference.md](./docs/reference.md).
 
 ## What it does
 
@@ -27,7 +27,7 @@ Notes live in host memory. Only the browser reads notes and local metrics over a
 The host and browser halves are committed `lib/*.js` built from `src/`, so installation needs no source build and runs no `prepare` or `install` hook. Install an immutable release ref:
 
 ```sh
-dsh plugin --profile <profile> add github:PipaGs/dsh-double-take#v0.9.1
+dsh plugin --profile <profile> add github:PipaGs/dsh-double-take#v0.9.2
 ```
 
 The pinned ref keeps install attribution; enter the same address in the Desktop **Add plugin** dialog. The bundle leaves the route automatic: the plugin discovers a DeepSeek route and a stable chat model on the first qualifying turn, or stays silent with no route.

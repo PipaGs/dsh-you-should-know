@@ -151,7 +151,7 @@ export const name = 'dsh-double-take'
 
 // The running plugin version. It mirrors package.json, and the update checker
 // compares it against the newest stable Git tag of the public repository.
-export const PLUGIN_VERSION = '0.9.1'
+export const PLUGIN_VERSION = '0.9.2'
 
 /**
  * Declarative row schema for the host settings service. Every field is volatile,

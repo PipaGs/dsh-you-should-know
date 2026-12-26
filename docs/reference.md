@@ -222,9 +222,9 @@ The self-check route answers only from in-process state and returns bounded JSON
   "authTransport": "host-authenticated-connection",
   "healthy": true,
   "configured": true,
-  "pluginVersion": "0.9.1",
-  "runtimeVersion": "0.9.1",
-  "installedVersion": "0.9.1",
+  "pluginVersion": "0.9.2",
+  "runtimeVersion": "0.9.2",
+  "installedVersion": "0.9.2",
   "runtimeStatus": "idle",
   "reviewerMode": "balanced",
   "routes": [
@@ -240,7 +240,7 @@ The self-check route answers only from in-process state and returns bounded JSON
     { "name": "metrics", "methods": ["GET", "HEAD"], "registered": true },
   ],
   "capabilities": { "feedback": true, "explain": true, "evidence": true, "episodeTrigger": true, "adaptiveBudget": true, "updateChecker": true, "recentCheckDiagnostics": false, "localMetrics": true },
-  "update": { "currentVersion": "0.9.1", "latestVersion": "", "latestTag": "", "installSpec": "", "source": "git-tags", "updateAvailable": false, "dismissed": false, "autoCheckUpdates": true, "updateBehavior": "ask-before-update", "automaticSupported": false, "lastAutoCheckDate": "", "lastCheckedAt": null, "lastResult": null }
+  "update": { "currentVersion": "0.9.2", "latestVersion": "", "latestTag": "", "installSpec": "", "source": "git-tags", "updateAvailable": false, "dismissed": false, "autoCheckUpdates": true, "updateBehavior": "ask-before-update", "automaticSupported": false, "lastAutoCheckDate": "", "lastCheckedAt": null, "lastResult": null }
 }
 ```
 
@@ -505,7 +505,7 @@ The schema field is `z.transform(z.string(), (value) => value.length > MAX_LOCAL
 
 ### Install counts
 
-A local plugin cannot know installations: there is no device identifier, telemetry upload, or registration, and no field in the schema, route, or UI reports an install count. For 0.9.1 this is docs-only. A maintainer may consult the public npm download point for package `dsh-double-take` only if that package is actually published there and the endpoint returns data, and the public GitHub repository counters for `PipaGs/dsh-double-take` when available. Availability and exact URLs are [UNVERIFIED], and the plugin makes no network request for them. A recorded snapshot must name its source and retrieval date, and must state that npm downloads count package fetches, not distinct users or successful installs (CI, mirrors, and repeated installs inflate them), and that GitHub stars, forks, and release-asset downloads do not count git clones and are not installs. Omit the snapshot when data is unavailable, and never present these numbers as Double Take installs. There is no collector script and no dynamic network call in 0.9.1.
+A local plugin cannot know installations: there is no device identifier, telemetry upload, or registration, and no field in the schema, route, or UI reports an install count. For 0.9.2 this is docs-only. A maintainer may consult the public npm download point for package `dsh-double-take` only if that package is actually published there and the endpoint returns data, and the public GitHub repository counters for `PipaGs/dsh-double-take` when available. Availability and exact URLs are [UNVERIFIED], and the plugin makes no network request for them. A recorded snapshot must name its source and retrieval date, and must state that npm downloads count package fetches, not distinct users or successful installs (CI, mirrors, and repeated installs inflate them), and that GitHub stars, forks, and release-asset downloads do not count git clones and are not installs. Omit the snapshot when data is unavailable, and never present these numbers as Double Take installs. There is no collector script and no dynamic network call in 0.9.2.
 
 ## Limitations
 
@@ -533,7 +533,7 @@ The suite covers adaptive DeepSeek route discovery, the documented and installed
 
 The suite also covers the update checker: the stable-tag parser and comparator, the latest-release payload (drafts and prereleases ignored), the exact pinned install-spec string, the once-per-day scheduler (startup due/not-due, the failed check that does not stamp, the manual check that bypasses the guard, crossing midnight, disabling, and re-enabling), local-midnight calendar math across a DST transition, bounded and malformed responses, the request payload (only the release URL and a cancellation signal), the update route and its persistence, the update fields in the row schema, the preservation of the update state across an automatic reviewer save, and the settings card's update controls, notice, dismissal, and no-install guarantee.
 
-Local metrics and the 0.9.1 documentation gates have their own coverage. `test/metrics.test.js` covers the version-1 schema, parser rejection, serializer, saturation, and call meter. `test/metrics-runtime.test.js` and `test/metrics-explain.test.js` cover stream invocation, usage, timing, settlement, and late data. `test/metrics-capture.test.js` covers review jobs and raw outcomes, notes, and reactions. `test/metrics-persistence.test.js` covers merge-only coalesced writes, failed retry, read-only and unavailable states, and serialized row writers. `test/metrics-route.test.js` covers the GET/HEAD route, a corrupt stored value, and the storage state. Local metrics cases in `test/client-ui.test.js` cover the on-open fetch, loading, error, read-only form, proxy wording, and storage states. The documentation gates cover release consistency, rename acceptance, repository language, install discovery, and the invariant; the release tests also pin the 0.9.1 mirrors, the version-neutral migration, and the shortened English docs. `npm run check:js` covers `lib/metrics.js`.
+Local metrics and the 0.9.2 documentation gates have their own coverage. `test/metrics.test.js` covers the version-1 schema, parser rejection, serializer, saturation, and call meter. `test/metrics-runtime.test.js` and `test/metrics-explain.test.js` cover stream invocation, usage, timing, settlement, and late data. `test/metrics-capture.test.js` covers review jobs and raw outcomes, notes, and reactions. `test/metrics-persistence.test.js` covers merge-only coalesced writes, failed retry, read-only and unavailable states, and serialized row writers. `test/metrics-route.test.js` covers the GET/HEAD route, a corrupt stored value, and the storage state. Local metrics cases in `test/client-ui.test.js` cover the on-open fetch, loading, error, read-only form, proxy wording, and storage states. The documentation gates cover release consistency, rename acceptance, repository language, install discovery, and the invariant; the release tests also pin the 0.9.2 mirrors, the version-neutral migration, and the shortened English docs. `npm run check:js` covers `lib/metrics.js`.
 
 ## Development and gates
 

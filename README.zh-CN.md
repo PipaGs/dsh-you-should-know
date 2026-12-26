@@ -8,7 +8,7 @@
 
 独立的评审模型会读取每个已完成的根回合，并在人类可能遗漏重要内容时在输入框上方显示一张可关闭的便笺卡片；任何内容都不会进入智能体的上下文。
 
-其思路仿照 Claude Code 的 *You Should Know*。版本 `0.9.1`，MIT。深层契约见 [docs/reference.md](./docs/reference.md)。
+其思路仿照 Claude Code 的 *You Should Know*。版本 `0.9.2`，MIT。深层契约见 [docs/reference.md](./docs/reference.md)。
 
 ## 它做什么
 
@@ -27,7 +27,7 @@
 宿主端和浏览器端两部分都是提交在仓库中的 `lib/*.js`，由 `src/` 构建，因此安装不需要源码构建，也不会运行 `prepare` 或 `install` 钩子。请安装不可变的发布 ref：
 
 ```sh
-dsh plugin --profile <profile> add github:PipaGs/dsh-double-take#v0.9.1
+dsh plugin --profile <profile> add github:PipaGs/dsh-double-take#v0.9.2
 ```
 
 固定 ref 会保留安装归属；请在 Desktop 的 **Add plugin** 对话框中输入同一地址。此捆绑包让路由保持自动：插件会在第一个符合条件的回合发现一条 DeepSeek 路由和一个稳定的聊天模型，如果没有路由则保持沉默。

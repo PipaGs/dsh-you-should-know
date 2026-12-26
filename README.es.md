@@ -8,7 +8,7 @@ Un observador silencioso de segunda opinión, **solo para personas**, para [Deep
 
 Un modelo revisor independiente lee cada turno raíz completado y muestra una tarjeta de nota descartable sobre el cuadro de entrada cuando es probable que la persona haya pasado por alto algo importante; nada entra en el contexto del agente.
 
-La intención refleja *You Should Know* de Claude Code. Versión `0.9.1`, MIT. Los contratos profundos están en [docs/reference.md](./docs/reference.md).
+La intención refleja *You Should Know* de Claude Code. Versión `0.9.2`, MIT. Los contratos profundos están en [docs/reference.md](./docs/reference.md).
 
 ## Qué hace
 
@@ -27,7 +27,7 @@ Las notas viven en la memoria del host. Solo el navegador lee las notas y las m�
 Las mitades de host y de navegador son archivos `lib/*.js` consignados en el repositorio, compilados desde `src/`, así que la instalación no necesita ninguna compilación de fuentes ni ejecuta ningún hook `prepare` o `install`. Instala una ref de versión inmutable:
 
 ```sh
-dsh plugin --profile <profile> add github:PipaGs/dsh-double-take#v0.9.1
+dsh plugin --profile <profile> add github:PipaGs/dsh-double-take#v0.9.2
 ```
 
 La ref fijada conserva la atribución de la instalación; introduce la misma dirección en el diálogo **Add plugin** de Desktop. El paquete deja la ruta en automático: el plugin descubre una ruta de DeepSeek y un modelo de chat estable en el primer turno que cumpla los requisitos, o permanece callado si no hay ruta.
