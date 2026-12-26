@@ -108,15 +108,15 @@ test('rename acceptance: README places Configure before migration and names the 
   )
 })
 
-test('rename acceptance: 0.9.0 version mirrors', async () => {
+test('rename acceptance: 0.9.1 version mirrors', async () => {
   const manifest = JSON.parse(await read('package.json'))
-  assert.equal(manifest.version, '0.9.0')
-  assert.equal(PLUGIN_VERSION, '0.9.0')
+  assert.equal(manifest.version, '0.9.1')
+  assert.equal(PLUGIN_VERSION, '0.9.1')
   const readme = await read('README.md')
-  assert.ok(readme.includes('Version `0.9.0`'), 'README status line names 0.9.0')
+  assert.ok(readme.includes('Version `0.9.1`'), 'README status line names 0.9.1')
   const reference = await read('docs/reference.md')
   for (const field of ['pluginVersion', 'runtimeVersion', 'installedVersion', 'currentVersion']) {
-    assert.ok(reference.includes('"' + field + '": "0.9.0"'), `docs/reference.md ${field} names 0.9.0`)
+    assert.ok(reference.includes('"' + field + '": "0.9.1"'), `docs/reference.md ${field} names 0.9.1`)
   }
 })
 

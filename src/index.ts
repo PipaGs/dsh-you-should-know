@@ -27,6 +27,7 @@ import {
 import z from '@deepseek-ai/schemastery'
 import { MAX_ADDITIONAL_INSTRUCTIONS_CHARS, MAX_CUSTOM_PROMPT_CHARS, REVIEW_MODES } from './review-strictness.js'
 import { MAX_LOCAL_METRICS_CHARS } from './metrics.js'
+import { MAX_TOPIC_MEMORY_CHARS } from './feedback.js'
 import { ROUTE_CAPABILITIES, createSelfCheckHandler } from './self-check.js'
 import { DEFAULT_UPDATE_BEHAVIOR, UPDATE_BEHAVIORS, createUpdateChecker, mergeUpdateState, normalizeUpdateState } from './update.js'
 import type { ShellExecRequest } from './update.js'
@@ -40,8 +41,8 @@ interface LlmSeam {
 /** The host settings service members this module calls on the plugin row. */
 interface HostSettings {
   describe?: () => unknown
-  update?: (rowId: string, patch: Record<string, unknown>) => unknown
-  replace?: (rowId: string, patch: Record<string, unknown>) => unknown
+  update?: (rowId: string, patch: Record<string, unknown>, expectedRevision?: number) => unknown
+  replace?: (rowId: string, patch: Record<string, unknown>, expectedRevision?: number) => unknown
 }
 
 /** One spec handed to the public shell seam's resolver. */
@@ -125,13 +126,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * Create one promise-tail serializer for writes to the plugin row. A rejected
- * write re-arms the tail so the next queued write still runs.
+ * write re-arms the tail so the next queued write still runs. With an owner
+ * token, the token owns the tail: a stale owner accepts no new work and a task
+ * that reaches its head after release is rejected without running.
  */
-export function createSerializedRowWriter(): <T>(work: () => Promise<T>) => Promise<T> {
-  let rowQueue: Promise<unknown> = Promise.resolve()
+export function createSerializedRowWriter(owner?: { active: boolean; queue: Promise<unknown> }): <T>(work: () => Promise<T>) => Promise<T> {
+  let standaloneQueue: Promise<unknown> = Promise.resolve()
   return function serializedRowWrite<T>(work: () => Promise<T>): Promise<T> {
-    const run = rowQueue.then(() => work(), () => work())
-    rowQueue = run.then(() => undefined, () => undefined)
+    if (owner !== undefined && !owner.active) return Promise.reject(new Error('row owner changed'))
+    const queue = owner === undefined ? standaloneQueue : owner.queue
+    const start = (): Promise<T> => {
+      if (owner !== undefined && !owner.active) return Promise.reject(new Error('row owner changed'))
+      return work()
+    }
+    const run = queue.then(start, start)
+    const settled = run.then(() => undefined, () => undefined)
+    if (owner === undefined) standaloneQueue = settled
+    else owner.queue = settled
     return run
   }
 }
@@ -140,7 +151,7 @@ export const name = 'dsh-double-take'
 
 // The running plugin version. It mirrors package.json, and the update checker
 // compares it against the newest stable Git tag of the public repository.
-export const PLUGIN_VERSION = '0.9.0'
+export const PLUGIN_VERSION = '0.9.1'
 
 /**
  * Declarative row schema for the host settings service. Every field is volatile,
@@ -178,7 +189,9 @@ export const Config = z.object({
   criticalOnly: z.boolean().default(false).volatile(),
   // Durable topic memory travels in the same settings row, so it survives a
   // restart but a config save never resets it. Volatile like every other field.
-  topicMemory: z.string().max(8192).volatile().default(''),
+  // A corrupt or oversized persisted value normalizes to empty instead of
+  // rejecting plugin startup, while a valid string at or below the cap stays.
+  topicMemory: z.transform(z.any(), (value) => typeof value === 'string' && value.length <= MAX_TOPIC_MEMORY_CHARS ? value : '').volatile().default(''),
   // Local metrics travel in the same row and survive a config save unchanged.
   // Stored metrics can exceed the cap after a format change or manual edit.
   // Normalize that persisted text to empty instead of rejecting plugin startup,
@@ -205,6 +218,7 @@ const OWNER_KEY = Symbol.for('dsh-double-take.reviewer-owner')
 /** The process-global ownership record the claim token lives in. */
 interface OwnershipToken {
   active: boolean
+  queue: Promise<unknown>
 }
 
 /** The process-global registry, typed by the registered ownership symbol. */
@@ -215,14 +229,17 @@ const ownership: OwnershipRegistry = globalThis
 function claimOwnership(): OwnershipToken | null {
   const existing = ownership[OWNER_KEY]
   if (existing !== undefined && existing.active === true) return null
-  const token: OwnershipToken = { active: true }
+  const token: OwnershipToken = { active: true, queue: existing?.queue ?? Promise.resolve() }
   ownership[OWNER_KEY] = token
   return token
 }
 
-/** Release only our own token, so a stale disposer cannot free a newer owner. */
-function releaseOwnership(token: OwnershipToken): void {
-  if (ownership[OWNER_KEY] === token) delete ownership[OWNER_KEY]
+/**
+ * Release only our own active claim, so a stale disposer cannot deactivate a
+ * newer owner. The inactive token remains as the queue tail carrier.
+ */
+export function releaseOwnership(token: OwnershipToken): void {
+  if (ownership[OWNER_KEY] === token) token.active = false
 }
 
 function warn(message: string): void {
@@ -322,8 +339,9 @@ export function apply(ctx: HostContext, rawConfig: unknown): void {
 
   const settingsService = (): HostSettings | undefined => (typeof ctx.get === 'function' ? ctx.get('settings') : ctx.settings)
   // One promise tail serializes every write to this plugin's row. A failed
-  // write re-arms the tail, so later queued work still runs.
-  const serializedRowWrite = createSerializedRowWriter()
+  // write re-arms the tail, so later queued work still runs. The tail belongs
+  // to the ownership token so a new apply instance inherits it across handoff.
+  const serializedRowWrite = createSerializedRowWriter(token)
   const engine = createEngine({
     config,
     getLlm: () => (typeof ctx.get === 'function' ? ctx.get('llm') : ctx.llm),

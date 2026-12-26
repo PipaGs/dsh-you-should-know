@@ -8,7 +8,7 @@ Un observador silencioso de segunda opinión, **solo para personas**, para [Deep
 
 Un modelo revisor independiente lee cada turno raíz completado y muestra una tarjeta de nota descartable sobre el cuadro de entrada cuando es probable que la persona haya pasado por alto algo importante; nada entra en el contexto del agente.
 
-La intención refleja *You Should Know* de Claude Code. Versión `0.9.0`, MIT. Los contratos profundos están en [docs/reference.md](./docs/reference.md).
+La intención refleja *You Should Know* de Claude Code. Versión `0.9.1`, MIT. Los contratos profundos están en [docs/reference.md](./docs/reference.md).
 
 ## Qué hace
 
@@ -27,7 +27,7 @@ Las notas viven en la memoria del host. Solo el navegador lee las notas y las m�
 Las mitades de host y de navegador son archivos `lib/*.js` consignados en el repositorio, compilados desde `src/`, así que la instalación no necesita ninguna compilación de fuentes ni ejecuta ningún hook `prepare` o `install`. Instala una ref de versión inmutable:
 
 ```sh
-dsh plugin --profile <profile> add github:PipaGs/dsh-double-take#v0.9.0
+dsh plugin --profile <profile> add github:PipaGs/dsh-double-take#v0.9.1
 ```
 
 La ref fijada conserva la atribución de la instalación; introduce la misma dirección en el diálogo **Add plugin** de Desktop. El paquete deja la ruta en automático: el plugin descubre una ruta de DeepSeek y un modelo de chat estable en el primer turno que cumpla los requisitos, o permanece callado si no hay ruta.
@@ -88,7 +88,8 @@ La tarjeta de ajustes incluye **Local metrics** y diagnósticos; el encabezado d
 
 Double Take guarda métricas locales siempre activas en el campo `localMetrics` de este plugin, en la fila de ajustes de este perfil en este dispositivo; no abarcan todo el dispositivo. Acumulan recuentos de revisiones, Explain, notas y reacciones, categorías de tokens y tiempo de flujo del proveedor.
 `localMetrics` y `topicMemory` son los campos duraderos; las notas, descartes, resultados de Explain y el historial se reinician con la sesión.
-Las métricas no guardan texto de notas, rutas de origen, fragmentos, prompts ni conversaciones, y nada se envía como telemetría. La interfaz no hace afirmaciones de tokens ahorrados, tiempo ahorrado ni dinero; las descargas de npm y los contadores de GitHub no son instalaciones.
+`topicMemory` guarda tokens normalizados reconstruidos a partir de las notas que confirmaste con **Knew it**. Esos tokens pueden revelar el cuerpo de la nota confirmada: unirlos puede reproducir el cuerpo normalizado y, cuando una nota corta o un texto CJK se normaliza en un solo token, ese token por sí solo es todo el cuerpo normalizado.
+`localMetrics` no guarda texto de notas, rutas de origen, fragmentos, prompts ni conversaciones, y nada se envía como telemetría. La interfaz no hace afirmaciones de tokens ahorrados, tiempo ahorrado ni dinero; las descargas de npm y los contadores de GitHub no son instalaciones.
 
 El revisor recibe solo el fragmento acotado y la cápsula de evidencia: sin prompt de sistema, instrucciones del proyecto, definiciones de herramientas ni adjuntos. Las notas nunca entran en la transcripción, y las rutas usan la sesión del navegador. Detalles: [métricas locales](./docs/reference.md#local-metrics), [limitaciones](./docs/reference.md#limitations).
 
