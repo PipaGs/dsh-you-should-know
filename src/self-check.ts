@@ -48,6 +48,7 @@ export const ROUTE_CAPABILITIES = Object.freeze([
   Object.freeze({ name: 'config', path: '/api/dsh-double-take/config', methods: Object.freeze(['GET', 'HEAD', 'POST']), requestBody: 'buffered' }),
   Object.freeze({ name: 'update', path: '/api/dsh-double-take/update', methods: Object.freeze(['GET', 'HEAD', 'POST']), requestBody: 'buffered' }),
   Object.freeze({ name: 'self-check', path: SELF_CHECK_PATH, methods: Object.freeze(['GET', 'HEAD']), requestBody: 'buffered' }),
+  Object.freeze({ name: 'metrics', path: '/api/dsh-double-take/metrics', methods: Object.freeze(['GET', 'HEAD']), requestBody: 'buffered' }),
 ])
 
 /** Longest accepted version or enum string in the payload. */
@@ -192,6 +193,7 @@ export function buildCapabilities(handlers: unknown, diagnostics?: unknown) {
     adaptiveBudget: typeof reviewerBudget === 'function',
     updateChecker: typeof map.update === 'function',
     recentCheckDiagnostics: isRecord(diagnostics) && diagnostics.recentCheckDiagnostics === true,
+    localMetrics: typeof map.metrics === 'function',
   }
 }
 

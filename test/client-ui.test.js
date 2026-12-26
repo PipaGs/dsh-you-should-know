@@ -3334,3 +3334,625 @@ test('critical-only filters before digest grouping and restoring the filter regr
   assert.equal(textOf(view.output).includes('non-critical notes hidden'), false)
   view.unmount()
 })
+
+// --- Local metrics -------------------------------------------------------------
+
+const METRICS_ENDPOINT = 'api/dsh-double-take/metrics'
+const METRICS_REGION_ID = 'double-take-local-metrics'
+const METRICS_MAX = 999999999999999
+const METRICS_ERROR_TEXT = 'Could not load local metrics.'
+const METRIC_REVIEW_OUTCOMES = ['noted', 'silent', 'empty', 'unparsed', 'filtered', 'duplicate', 'suppressed', 'budget', 'unroutable', 'error', 'aborted', 'halted', 'queue_full', 'disposed', 'dropped', 'other']
+const METRIC_EXPLAIN_OUTCOMES = ['ok', 'timeout', 'unparsable', 'failed']
+const METRIC_TOKEN_FIELDS = [
+  ['inputTokens', 'Input tokens'],
+  ['outputTokens', 'Output tokens'],
+  ['totalTokens', 'Total tokens'],
+  ['cacheReadTokens', 'Cache read tokens'],
+  ['cacheWriteTokens', 'Cache write tokens'],
+  ['reasoningTokens', 'Reasoning tokens'],
+]
+
+function metricsData() {
+  const reviewOutcomes = {}
+  for (const key of METRIC_REVIEW_OUTCOMES) reviewOutcomes[key] = 0
+  const explainOutcomes = {}
+  for (const key of METRIC_EXPLAIN_OUTCOMES) explainOutcomes[key] = 0
+  const reviewTokens = {}
+  const explainTokens = {}
+  for (const [key] of METRIC_TOKEN_FIELDS) {
+    reviewTokens[key] = { sum: 0, reported: 0 }
+    explainTokens[key] = { sum: 0, reported: 0 }
+  }
+  return {
+    version: 1,
+    since: 1700000000000,
+    updatedAt: 1700000005000,
+    reviews: { jobs: 0, calls: 0, outcomes: reviewOutcomes },
+    explain: { cached: 0, calls: 0, outcomes: explainOutcomes },
+    notes: { shown: 0, thanks: 0, added_to_chat: 0, knew_it: 0, dismissed: 0, auto_closed: 0 },
+    tokens: { reviews: reviewTokens, explain: explainTokens },
+    timeMs: { reviews: { totalMs: 0, measuredCalls: 0 }, explain: { totalMs: 0, measuredCalls: 0 } },
+  }
+}
+
+function metricsBody(metrics, state = 'saved') {
+  return { status: 200, body: { ok: true, metrics, storage: { state } } }
+}
+
+function metricsBackend(options = {}) {
+  const calls = []
+  async function backend(url, init = {}) {
+    if (url === METRICS_ENDPOINT) {
+      calls.push({ url, init })
+      if (typeof options.respond === 'function') return options.respond(url, init, calls.length)
+      return metricsBody(options.metrics || metricsData(), options.state || 'saved')
+    }
+    if (url === 'api/dsh-double-take/config') {
+      if (init && init.method === 'POST') {
+        return options.postResponse || { status: 200, body: { ok: true, config: CONFIG.config, catalog: CONFIG.catalog } }
+      }
+      if (options.configResponse) return options.configResponse
+      return { status: 200, body: { ...CONFIG, ...(options.configOverrides || {}) } }
+    }
+    return { status: 200, body: { ok: true } }
+  }
+  return { backend, calls }
+}
+
+function metricsFieldsetByLegend(node, legendText) {
+  return findAll(node, 'fieldset').find((fieldset) => {
+    const legend = findAll(fieldset, 'legend')[0]
+    return legend !== undefined && textOf(legend) === legendText
+  }) || null
+}
+
+function metricsFieldset(node) {
+  return metricsFieldsetByLegend(node, 'Local metrics')
+}
+
+function metricsNodesWithProp(node, name) {
+  const found = []
+  walk(node, (entry) => {
+    if (typeof entry === 'object' && entry !== null && entry.props && Object.prototype.hasOwnProperty.call(entry.props, name)) found.push(entry)
+  })
+  return found
+}
+
+function metricsNodeByProp(node, name, value) {
+  return metricsNodesWithProp(node, name).find((entry) => entry.props[name] === value) || null
+}
+
+function metricsRegion(view) {
+  return metricsNodeByProp(view.output, 'id', METRICS_REGION_ID)
+}
+
+function metricsExactButton(node, text) {
+  return findAll(node, 'button').find((button) => textOf(button) === text) || null
+}
+
+function metricsDeferred() {
+  let resolve
+  const promise = new Promise((settle) => { resolve = settle })
+  return { promise, resolve }
+}
+
+test('Local metrics starts closed, fetches only on Show metrics, and refetches after Hide', async () => {
+  const data = metricsData()
+  data.reviews.jobs = 7
+  const harness = metricsBackend({ metrics: data })
+  const env = await loadBundle({ backend: harness.backend })
+  const view = mountSettingsCard(env)
+  await flushAsync()
+  assert.equal(harness.calls.length, 0, 'mounting settings does not request metrics')
+  const fieldset = metricsFieldset(view.output)
+  assert.ok(fieldset, 'the Local metrics fieldset renders')
+  assert.equal(fieldset.props.disabled, undefined, 'the Local metrics fieldset is not disabled')
+  assert.equal(env.intervals.length, 0, 'Local metrics installs no polling interval')
+  const show = metricsExactButton(view.output, 'Show metrics')
+  assert.ok(show)
+  assert.equal(show.props['aria-expanded'], false)
+  assert.equal(show.props['aria-controls'], METRICS_REGION_ID)
+  assert.equal(metricsRegion(view).props['data-metrics-state'], 'closed')
+  assert.equal(textOf(metricsRegion(view)), '')
+
+  show.props.onClick()
+  assert.equal(harness.calls.length, 1, 'Show metrics requests the route once')
+  assert.equal(harness.calls[0].url, METRICS_ENDPOINT)
+  assert.equal(harness.calls[0].init.cache, 'no-store')
+  const loadingButton = metricsExactButton(view.output, 'Hide metrics')
+  assert.ok(loadingButton)
+  assert.equal(loadingButton.props['aria-expanded'], true)
+  assert.equal(loadingButton.props.disabled, undefined)
+  assert.equal(metricsRegion(view).props['data-metrics-state'], 'loading')
+  assert.equal(textOf(metricsRegion(view)), 'Loading metrics…')
+
+  await flushAsync()
+  assert.equal(metricsRegion(view).props['data-metrics-state'], 'ready')
+  assert.ok(textOf(metricsRegion(view)).includes('Jobs: 7'), 'resolved metrics render')
+  const openButton = metricsExactButton(view.output, 'Hide metrics')
+  assert.ok(openButton)
+  assert.equal(openButton.props['aria-expanded'], true)
+  assert.equal(openButton.props.disabled, undefined)
+
+  openButton.props.onClick()
+  assert.equal(metricsExactButton(view.output, 'Show metrics').props['aria-expanded'], false)
+  assert.equal(metricsRegion(view).props['data-metrics-state'], 'closed')
+  assert.equal(textOf(metricsRegion(view)), '')
+  assert.equal(harness.calls.length, 1, 'Hide does not fetch')
+
+  metricsExactButton(view.output, 'Show metrics').props.onClick()
+  assert.equal(harness.calls.length, 2, 'reopening fetches again')
+  await flushAsync()
+  assert.ok(textOf(metricsRegion(view)).includes('Jobs: 7'))
+  view.unmount()
+})
+
+test('Local metrics shows the exact empty state when no metrics were recorded', async () => {
+  const data = metricsData()
+  data.since = 0
+  data.updatedAt = 0
+  const harness = metricsBackend({ metrics: data, state: 'pending' })
+  const env = await loadBundle({ backend: harness.backend })
+  const view = mountSettingsCard(env)
+  await flushAsync()
+  metricsExactButton(view.output, 'Show metrics').props.onClick()
+  await flushAsync()
+  const text = textOf(metricsRegion(view))
+  assert.equal(text, 'No metrics recorded yet.')
+  assert.equal(text.includes('Recorded since'), false)
+  assert.equal(text.includes('Last change'), false)
+  assert.equal(text.includes('Jobs:'), false)
+  view.unmount()
+})
+
+test('Local metrics shows ISO UTC timestamps and every metrics group', async () => {
+  const data = metricsData()
+  data.since = Date.UTC(2026, 0, 2, 3, 4, 5)
+  data.updatedAt = Date.UTC(2026, 0, 2, 3, 5, 6)
+  const harness = metricsBackend({ metrics: data })
+  const env = await loadBundle({ backend: harness.backend })
+  const view = mountSettingsCard(env)
+  await flushAsync()
+  metricsExactButton(view.output, 'Show metrics').props.onClick()
+  await flushAsync()
+  const region = metricsRegion(view)
+  const text = textOf(region)
+  assert.ok(text.includes('Recorded since ' + new Date(data.since).toISOString()))
+  assert.ok(text.includes('Last change ' + new Date(data.updatedAt).toISOString()))
+  assert.ok(text.includes('Recorded since 2026-01-02T03:04:05.000Z'))
+  assert.ok(text.includes('Last change 2026-01-02T03:05:06.000Z'))
+  assert.deepEqual(findAll(region, 'h4').map((node) => textOf(node)), [
+    'Reviews',
+    'Explain',
+    'Notes and reactions',
+    'Tokens',
+    'Provider stream time',
+    'Saving',
+  ])
+  assert.equal(findAll(region, 'p').filter((node) => textOf(node) === 'No outcomes yet.').length, 2)
+  view.unmount()
+})
+
+test('Local metrics renders Reviews, Explain, and Not settled only above the outcome sum', async () => {
+  const data = metricsData()
+  data.reviews.jobs = 12
+  data.reviews.calls = 5
+  data.reviews.outcomes.noted = 3
+  data.reviews.outcomes.silent = 4
+  data.reviews.outcomes.error = 2
+  data.reviews.outcomes.queue_full = 1
+  data.explain.calls = 4
+  data.explain.cached = 2
+  data.explain.outcomes.ok = 3
+  data.explain.outcomes.timeout = 1
+  const harness = metricsBackend({ metrics: data })
+  const env = await loadBundle({ backend: harness.backend })
+  const view = mountSettingsCard(env)
+  await flushAsync()
+  metricsExactButton(view.output, 'Show metrics').props.onClick()
+  await flushAsync()
+  const region = metricsRegion(view)
+  const reviews = metricsNodeByProp(region, 'data-metrics-group', 'reviews')
+  const explain = metricsNodeByProp(region, 'data-metrics-group', 'explain')
+  assert.ok(reviews)
+  assert.ok(explain)
+  const reviewsText = textOf(reviews)
+  assert.ok(reviewsText.includes('Jobs: 12'))
+  assert.ok(reviewsText.includes('Calls: 5'))
+  assert.deepEqual(metricsNodesWithProp(reviews, 'data-outcome').map((node) => [node.props['data-outcome'], textOf(node)]), [
+    ['noted', 'noted: 3'],
+    ['silent', 'silent: 4'],
+    ['error', 'error: 2'],
+    ['queue_full', 'queue_full: 1'],
+  ])
+  assert.equal(reviewsText.includes('budget:'), false)
+  assert.ok(reviewsText.includes('Not settled: 2'))
+  assert.ok(reviewsText.includes('This is in-flight, quota-paused, or forgotten work, not a failure.'))
+  const explainText = textOf(explain)
+  assert.ok(explainText.includes('Calls: 4'))
+  assert.ok(explainText.includes('Cached: 2'))
+  assert.deepEqual(metricsNodesWithProp(explain, 'data-outcome').map((node) => [node.props['data-outcome'], textOf(node)]), [
+    ['ok', 'ok: 3'],
+    ['timeout', 'timeout: 1'],
+  ])
+  assert.equal(explainText.includes('unparsable:'), false)
+
+  metricsExactButton(view.output, 'Hide metrics').props.onClick()
+  data.reviews.jobs = 10
+  metricsExactButton(view.output, 'Show metrics').props.onClick()
+  await flushAsync()
+  const equalReviews = textOf(metricsNodeByProp(metricsRegion(view), 'data-metrics-group', 'reviews'))
+  assert.equal(equalReviews.includes('Not settled'), false)
+  assert.equal(equalReviews.includes('in-flight'), false)
+  assert.equal(equalReviews.includes('quota-paused'), false)
+  assert.equal(equalReviews.includes('forgotten'), false)
+  assert.equal(equalReviews.includes('not a failure'), false)
+
+  metricsExactButton(view.output, 'Hide metrics').props.onClick()
+  data.reviews.jobs = 0
+  for (const key of METRIC_REVIEW_OUTCOMES) data.reviews.outcomes[key] = 0
+  for (const key of METRIC_EXPLAIN_OUTCOMES) data.explain.outcomes[key] = 0
+  metricsExactButton(view.output, 'Show metrics').props.onClick()
+  await flushAsync()
+  const zeroRegion = metricsRegion(view)
+  assert.ok(textOf(metricsNodeByProp(zeroRegion, 'data-metrics-group', 'reviews')).includes('No outcomes yet.'))
+  assert.ok(textOf(metricsNodeByProp(zeroRegion, 'data-metrics-group', 'explain')).includes('No outcomes yet.'))
+  assert.equal(metricsNodesWithProp(zeroRegion, 'data-outcome').length, 0)
+  view.unmount()
+})
+
+test('Local metrics renders every notes counter and computes acted-on only when shown is positive', async () => {
+  const data = metricsData()
+  data.notes = { shown: 2000, thanks: 100, added_to_chat: 100, knew_it: 5, dismissed: 7, auto_closed: 2 }
+  const harness = metricsBackend({ metrics: data })
+  const env = await loadBundle({ backend: harness.backend })
+  const view = mountSettingsCard(env)
+  await flushAsync()
+  metricsExactButton(view.output, 'Show metrics').props.onClick()
+  await flushAsync()
+  const notes = metricsNodeByProp(metricsRegion(view), 'data-metrics-group', 'notes')
+  assert.ok(notes)
+  const text = textOf(notes)
+  for (const line of ['shown: 2,000', 'Thanks: 100', 'Added to chat: 100', 'Knew it: 5', 'Dismissed: 7', 'auto-closed: 2']) {
+    assert.ok(text.includes(line), 'notes counter ' + line)
+  }
+  assert.ok(findAll(notes, 'h5').some((node) => textOf(node) === 'Acted on (Thanks + Added to chat)'), 'exact acted-on heading')
+  assert.ok(text.includes('Acted on count: 200'))
+  assert.ok(text.includes('Acted on rate: 10% (200 of 2,000 shown)'))
+  assert.ok(text.includes('A reaction proxy, not a measured saving.'))
+
+  metricsExactButton(view.output, 'Hide metrics').props.onClick()
+  data.notes = { shown: 0, thanks: 0, added_to_chat: 0, knew_it: 0, dismissed: 0, auto_closed: 0 }
+  metricsExactButton(view.output, 'Show metrics').props.onClick()
+  await flushAsync()
+  const zeroNotes = metricsNodeByProp(metricsRegion(view), 'data-metrics-group', 'notes')
+  const zeroText = textOf(zeroNotes)
+  assert.ok(zeroText.includes('shown: 0'))
+  assert.ok(zeroText.includes('Acted on count: 0'))
+  assert.ok(zeroText.includes('Acted on rate: Not available'))
+  assert.equal(/0%|NaN|Infinity/.test(zeroText), false)
+  view.unmount()
+})
+
+test('Local metrics renders all token categories per scope, token averages, and provider stream time', async () => {
+  const data = metricsData()
+  data.reviews.calls = 10
+  data.explain.calls = 5
+  data.tokens.reviews.inputTokens = { sum: 1000, reported: 4 }
+  data.tokens.reviews.outputTokens = { sum: 250, reported: 2 }
+  data.tokens.reviews.totalTokens = { sum: 750, reported: 2 }
+  data.tokens.reviews.cacheReadTokens = { sum: METRICS_MAX, reported: 3 }
+  data.tokens.reviews.cacheWriteTokens = { sum: 0, reported: 0 }
+  data.tokens.reviews.reasoningTokens = { sum: 40, reported: 1 }
+  data.tokens.explain.inputTokens = { sum: 500, reported: 1 }
+  data.tokens.explain.outputTokens = { sum: 300, reported: 1 }
+  data.tokens.explain.totalTokens = { sum: 500, reported: 1 }
+  data.tokens.explain.cacheReadTokens = { sum: 20, reported: 2 }
+  data.tokens.explain.cacheWriteTokens = { sum: 0, reported: 0 }
+  data.tokens.explain.reasoningTokens = { sum: 0, reported: 0 }
+  data.timeMs.reviews = { totalMs: 12345, measuredCalls: 8 }
+  data.timeMs.explain = { totalMs: 4200, measuredCalls: 3 }
+  const harness = metricsBackend({ metrics: data })
+  const env = await loadBundle({ backend: harness.backend })
+  const view = mountSettingsCard(env)
+  await flushAsync()
+  metricsExactButton(view.output, 'Show metrics').props.onClick()
+  await flushAsync()
+  const region = metricsRegion(view)
+  const tokensGroup = metricsNodeByProp(region, 'data-metrics-group', 'tokens')
+  assert.ok(tokensGroup)
+  const reviewTokens = metricsNodeByProp(tokensGroup, 'data-token-scope', 'reviews')
+  const explainTokens = metricsNodeByProp(tokensGroup, 'data-token-scope', 'explain')
+  assert.ok(reviewTokens)
+  assert.ok(explainTokens)
+  for (const [, label] of METRIC_TOKEN_FIELDS) {
+    assert.ok(textOf(reviewTokens).includes(label + ':'), 'Reviews token category ' + label)
+    assert.ok(textOf(explainTokens).includes(label + ':'), 'Explain token category ' + label)
+  }
+  assert.equal(metricsNodesWithProp(reviewTokens, 'data-token').length, 6)
+  assert.equal(metricsNodesWithProp(explainTokens, 'data-token').length, 6)
+  const tokenText = (scope, field) => textOf(metricsNodeByProp(scope, 'data-token', field))
+  assert.equal(tokenText(reviewTokens, 'inputTokens'), 'Input tokens: 1,000 total; reported in 4 of 10 calls; average 250 per reported call')
+  assert.equal(tokenText(reviewTokens, 'outputTokens'), 'Output tokens: 250 total; reported in 2 of 10 calls; average 125 per reported call')
+  assert.equal(tokenText(reviewTokens, 'totalTokens'), 'Total tokens: 750 total; reported in 2 of 10 calls; average 375 per reported call')
+  assert.equal(tokenText(reviewTokens, 'cacheReadTokens'), 'Cache read tokens: 999,999,999,999,999+ total; reported in 3 of 10 calls')
+  assert.equal(tokenText(reviewTokens, 'cacheWriteTokens'), 'Cache write tokens: not reported by the provider; reported in 0 of 10 calls')
+  assert.equal(tokenText(reviewTokens, 'reasoningTokens'), 'Reasoning tokens: 40 total; reported in 1 of 10 calls; average 40 per reported call')
+  assert.equal(tokenText(explainTokens, 'inputTokens'), 'Input tokens: 500 total; reported in 1 of 5 calls; average 500 per reported call')
+  assert.equal(tokenText(explainTokens, 'outputTokens'), 'Output tokens: 300 total; reported in 1 of 5 calls; average 300 per reported call')
+  assert.equal(tokenText(explainTokens, 'totalTokens'), 'Total tokens: 500 total; reported in 1 of 5 calls; average 500 per reported call')
+  assert.equal(tokenText(explainTokens, 'cacheReadTokens'), 'Cache read tokens: 20 total; reported in 2 of 5 calls; average 10 per reported call')
+  assert.equal(tokenText(explainTokens, 'cacheWriteTokens'), 'Cache write tokens: not reported by the provider; reported in 0 of 5 calls')
+  assert.equal(tokenText(explainTokens, 'reasoningTokens'), 'Reasoning tokens: not reported by the provider; reported in 0 of 5 calls')
+  const cacheWrite = tokenText(reviewTokens, 'cacheWriteTokens')
+  assert.equal(cacheWrite.includes('average'), false, 'a zero reported count never shows an average')
+  assert.equal(cacheWrite.includes('0 total'), false, 'a zero reported count never shows a zero token total')
+  const saturated = tokenText(reviewTokens, 'cacheReadTokens')
+  assert.equal(saturated.includes('average'), false, 'a saturated sum omits its average')
+  const combinedTotal = new Intl.NumberFormat('en-US').format(1000 + 250 + 750 + METRICS_MAX + 40)
+  assert.equal(textOf(tokensGroup).includes(combinedTotal), false, 'no combined cross-category total')
+  assert.equal(/combined|all categories/i.test(textOf(tokensGroup)), false)
+
+  const timeGroup = metricsNodeByProp(region, 'data-metrics-group', 'stream-time')
+  assert.ok(timeGroup)
+  const timeText = textOf(timeGroup)
+  assert.ok(timeText.includes('Provider stream time is time spent in model streams, not time saved.'))
+  assert.equal(textOf(metricsNodeByProp(timeGroup, 'data-time-scope', 'reviews')), 'Reviews: total 12,345 ms; measured calls: 8; mean 1,543 ms per measured call')
+  assert.equal(textOf(metricsNodeByProp(timeGroup, 'data-time-scope', 'explain')), 'Explain: total 4,200 ms; measured calls: 3; mean 1,400 ms per measured call')
+
+  metricsExactButton(view.output, 'Hide metrics').props.onClick()
+  data.timeMs.explain.measuredCalls = 0
+  metricsExactButton(view.output, 'Show metrics').props.onClick()
+  await flushAsync()
+  const zeroTimeGroup = metricsNodeByProp(metricsRegion(view), 'data-metrics-group', 'stream-time')
+  const zeroExplain = metricsNodeByProp(zeroTimeGroup, 'data-time-scope', 'explain')
+  assert.equal(textOf(zeroExplain), 'Explain: total 4,200 ms; measured calls: 0')
+  assert.equal(textOf(zeroExplain).includes('mean'), false)
+  assert.equal(/NaN|Infinity/.test(textOf(zeroExplain)), false)
+  view.unmount()
+})
+
+test('Local metrics renders all four storage states and never disables the control for them', async () => {
+  const expected = [
+    ['saved', ['Saved in this profile on this device.']],
+    ['pending', ['Saving in this profile on this device…']],
+    ['unsaved', [
+      'Not saved in this profile on this device yet.',
+      'The host did not accept the last write. New metrics are kept in memory and retried on the next change.',
+    ]],
+    ['unavailable', [
+      'Not saved: host settings are unavailable.',
+      'New metrics are kept in memory.',
+    ]],
+  ]
+  for (const [state, lines] of expected) {
+    const harness = metricsBackend({ metrics: metricsData(), state })
+    const env = await loadBundle({ backend: harness.backend })
+    const view = mountSettingsCard(env)
+    await flushAsync()
+    const show = metricsExactButton(view.output, 'Show metrics')
+    assert.ok(show, state + ' still offers Show metrics')
+    assert.equal(show.props.disabled, undefined, state + ' does not disable Show metrics')
+    assert.equal(metricsFieldset(view.output).props.disabled, undefined, state + ' does not disable the fieldset')
+    show.props.onClick()
+    await flushAsync()
+    const saving = metricsNodeByProp(metricsRegion(view), 'data-metrics-group', 'saving')
+    assert.ok(saving, state + ' renders the Saving group')
+    for (const line of lines) assert.ok(textOf(saving).includes(line), state + ' line: ' + line)
+    const hide = metricsExactButton(view.output, 'Hide metrics')
+    assert.ok(hide)
+    assert.equal(hide.props.disabled, undefined, state + ' never disables Hide metrics')
+    view.unmount()
+  }
+})
+
+test('Local metrics remains enabled and usable when the config is read-only', async () => {
+  const harness = metricsBackend({ metrics: metricsData(), configOverrides: { writable: false } })
+  const env = await loadBundle({ backend: harness.backend })
+  const view = mountSettingsCard(env)
+  await flushAsync()
+  assert.equal(metricsExactButton(view.output, 'Save').props.disabled, true, 'the settings form is read-only')
+  assert.equal(metricsFieldsetByLegend(view.output, 'Reviewer route').props.disabled, true)
+  assert.equal(metricsFieldset(view.output).props.disabled, undefined)
+  const show = metricsExactButton(view.output, 'Show metrics')
+  assert.ok(show)
+  assert.equal(show.props.disabled, undefined)
+  show.props.onClick()
+  await flushAsync()
+  assert.ok(textOf(metricsRegion(view)).includes('Recorded since'))
+  view.unmount()
+})
+
+test('Local metrics remains enabled and usable after a settings Save fails', async () => {
+  const harness = metricsBackend({
+    metrics: metricsData(),
+    postResponse: { status: 500, body: { ok: false, error: 'write-failed' } },
+  })
+  const env = await loadBundle({ backend: harness.backend })
+  const view = mountSettingsCard(env)
+  await flushAsync()
+  const save = metricsExactButton(view.output, 'Save')
+  assert.ok(save)
+  assert.equal(save.props.disabled, false)
+  save.props.onClick()
+  await flushAsync()
+  assert.ok(textOf(view.output).includes('Save failed: write-failed'))
+  const show = metricsExactButton(view.output, 'Show metrics')
+  assert.ok(show)
+  assert.equal(show.props.disabled, undefined)
+  show.props.onClick()
+  await flushAsync()
+  assert.ok(textOf(metricsRegion(view)).includes('Recorded since'))
+  view.unmount()
+})
+
+test('Local metrics remains enabled and usable when the config read fails with 503', async () => {
+  const harness = metricsBackend({
+    metrics: metricsData(),
+    configResponse: { status: 503, body: { ok: false, error: 'unavailable' } },
+  })
+  const env = await loadBundle({ backend: harness.backend })
+  const view = mountSettingsCard(env)
+  await flushAsync()
+  assert.equal(metricsExactButton(view.output, 'Save').props.disabled, true)
+  const show = metricsExactButton(view.output, 'Show metrics')
+  assert.ok(show)
+  assert.equal(show.props.disabled, undefined)
+  show.props.onClick()
+  await flushAsync()
+  assert.ok(textOf(metricsRegion(view)).includes('Recorded since'))
+  view.unmount()
+})
+
+test('Local metrics ignores stale responses after close and after a newer request wins', async () => {
+  const oldData = metricsData()
+  oldData.reviews.jobs = 3
+  const newData = metricsData()
+  newData.reviews.jobs = 9
+  const pending = []
+  const harness = metricsBackend({
+    respond: () => {
+      const deferred = metricsDeferred()
+      pending.push(deferred)
+      return deferred.promise
+    },
+  })
+  const env = await loadBundle({ backend: harness.backend })
+  const view = mountSettingsCard(env)
+  await flushAsync()
+
+  metricsExactButton(view.output, 'Show metrics').props.onClick()
+  assert.equal(harness.calls.length, 1)
+  metricsExactButton(view.output, 'Hide metrics').props.onClick()
+  pending[0].resolve(metricsBody(oldData))
+  await flushAsync()
+  assert.equal(metricsRegion(view).props['data-metrics-state'], 'closed')
+  assert.equal(textOf(metricsRegion(view)), '')
+  assert.ok(metricsExactButton(view.output, 'Show metrics'))
+
+  metricsExactButton(view.output, 'Show metrics').props.onClick()
+  assert.equal(harness.calls.length, 2)
+  metricsExactButton(view.output, 'Hide metrics').props.onClick()
+  metricsExactButton(view.output, 'Show metrics').props.onClick()
+  assert.equal(harness.calls.length, 3)
+  pending[2].resolve(metricsBody(newData))
+  await flushAsync()
+  assert.equal(metricsRegion(view).props['data-metrics-state'], 'ready')
+  assert.ok(textOf(metricsRegion(view)).includes('Jobs: 9'))
+  pending[1].resolve(metricsBody(oldData))
+  await flushAsync()
+  assert.equal(metricsRegion(view).props['data-metrics-state'], 'ready')
+  assert.ok(textOf(metricsRegion(view)).includes('Jobs: 9'))
+  assert.equal(textOf(metricsRegion(view)).includes('Jobs: 3'), false, 'the earlier response never replaces newer data')
+  assert.equal(metricsExactButton(view.output, 'Hide metrics').props['aria-expanded'], true)
+  view.unmount()
+})
+
+test('Local metrics reports short HTTP and network errors without raw detail and retries', async () => {
+  const data = metricsData()
+  data.reviews.jobs = 5
+  let mode = 'http'
+  const harness = metricsBackend({
+    respond: () => {
+      if (mode === 'http') return { status: 503, body: { ok: false, error: 'raw-http-detail' } }
+      if (mode === 'network') throw new Error('raw-network-detail ECONNRESET')
+      return metricsBody(data)
+    },
+  })
+  const env = await loadBundle({ backend: harness.backend })
+  const view = mountSettingsCard(env)
+  await flushAsync()
+
+  metricsExactButton(view.output, 'Show metrics').props.onClick()
+  await flushAsync()
+  let region = metricsRegion(view)
+  assert.equal(region.props['data-metrics-state'], 'error')
+  assert.ok(textOf(region).includes(METRICS_ERROR_TEXT))
+  assert.equal(textOf(region).includes('raw-http-detail'), false)
+  assert.equal(textOf(region).includes('503'), false)
+  assert.ok(textOf(region).length <= 80, 'the metrics error stays short')
+  let hide = metricsExactButton(view.output, 'Hide metrics')
+  assert.ok(hide)
+  assert.equal(hide.props.disabled, undefined)
+  assert.equal(hide.props['aria-expanded'], true)
+
+  hide.props.onClick()
+  assert.equal(metricsRegion(view).props['data-metrics-state'], 'closed')
+  mode = 'network'
+  metricsExactButton(view.output, 'Show metrics').props.onClick()
+  await flushAsync()
+  region = metricsRegion(view)
+  assert.equal(region.props['data-metrics-state'], 'error')
+  assert.ok(textOf(region).includes(METRICS_ERROR_TEXT))
+  assert.equal(textOf(region).includes('raw-network-detail'), false)
+  assert.equal(textOf(region).includes('ECONNRESET'), false)
+  hide = metricsExactButton(view.output, 'Hide metrics')
+  assert.ok(hide)
+  assert.equal(hide.props.disabled, undefined)
+
+  hide.props.onClick()
+  mode = 'ok'
+  metricsExactButton(view.output, 'Show metrics').props.onClick()
+  await flushAsync()
+  assert.equal(metricsRegion(view).props['data-metrics-state'], 'ready')
+  assert.ok(textOf(metricsRegion(view)).includes('Jobs: 5'))
+  assert.equal(harness.calls.length, 3)
+  view.unmount()
+})
+
+test('Local metrics rejects an out-of-range payload instead of rendering an invalid date', async () => {
+  const data = metricsData()
+  data.since = 9000000000000000
+  data.updatedAt = 9000000000000000
+  const harness = metricsBackend({ metrics: data })
+  const env = await loadBundle({ backend: harness.backend })
+  const view = mountSettingsCard(env)
+  await flushAsync()
+
+  metricsExactButton(view.output, 'Show metrics').props.onClick()
+  await flushAsync()
+  const region = metricsRegion(view)
+  assert.equal(region.props['data-metrics-state'], 'error')
+  assert.ok(textOf(region).includes(METRICS_ERROR_TEXT))
+  assert.equal(textOf(region).includes('RangeError'), false)
+  const hide = metricsExactButton(view.output, 'Hide metrics')
+  assert.ok(hide)
+  assert.equal(hide.props.disabled, undefined)
+  view.unmount()
+})
+
+test('Local metrics offers no JSON, export, reset, clear, price, or saved-value claims', async () => {
+  const data = metricsData()
+  data.note = 'SECRET_NOTE_TEXT'
+  data.sourcePath = 'src/secret.ts'
+  data.savedValueUsd = 42
+  data.noteText = 'SECRET_NOTE_TEXT'
+  data.savedValue = 99
+  const body = metricsBody(data)
+  body.noteText = 'SECRET_NOTE_TEXT'
+  body.sourcePath = 'src/secret.ts'
+  body.savedValueUsd = 42
+  const harness = metricsBackend({ respond: () => body })
+  const env = await loadBundle({ backend: harness.backend })
+  const view = mountSettingsCard(env)
+  await flushAsync()
+  assert.equal(findAll(metricsFieldset(view.output), 'button').length, 1)
+  assert.equal(textOf(metricsFieldset(view.output)).includes('SECRET_NOTE_TEXT'), false)
+  metricsExactButton(view.output, 'Show metrics').props.onClick()
+  await flushAsync()
+  const fieldset = metricsFieldset(view.output)
+  assert.ok(fieldset)
+  const text = textOf(fieldset)
+  assert.equal(findAll(fieldset, 'button').length, 1, 'only the Show metrics or Hide metrics control exists')
+  assert.equal(/[$€£¥]/.test(text), false, 'no currency sign is rendered')
+  assert.equal(/export|reset|clear|json/i.test(text), false, 'no JSON, export, reset, or clear control is rendered')
+  assert.equal(text.includes('{'), false)
+  assert.equal(/\b(price|cost|usd|savings)\b/i.test(text), false, 'no price, cost, USD, or savings wording is rendered')
+  assert.equal(/saved\s+(?:tokens|time|\d)/i.test(text), false, 'no saved-value claim is rendered')
+  assert.equal(/\b(price|cost|usd|savings)\b/i.test('price cost USD savings'), true, 'the forbidden-wording regex matches')
+  assert.equal(/saved\s+(?:tokens|time|\d)/i.test('saved tokens'), true, 'the saved-claim regex matches')
+  assert.equal(text.includes('SECRET_NOTE_TEXT'), false, 'unknown note text is never rendered')
+  assert.equal(text.includes('src/secret.ts'), false, 'unknown source paths are never rendered')
+  assert.equal(text.includes('savedValue'), false)
+  view.unmount()
+})

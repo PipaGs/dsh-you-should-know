@@ -26,6 +26,7 @@ import {
 } from './core.js'
 import z from '@deepseek-ai/schemastery'
 import { MAX_ADDITIONAL_INSTRUCTIONS_CHARS, MAX_CUSTOM_PROMPT_CHARS, REVIEW_MODES } from './review-strictness.js'
+import { MAX_LOCAL_METRICS_CHARS } from './metrics.js'
 import { ROUTE_CAPABILITIES, createSelfCheckHandler } from './self-check.js'
 import { DEFAULT_UPDATE_BEHAVIOR, UPDATE_BEHAVIORS, createUpdateChecker, mergeUpdateState, normalizeUpdateState } from './update.js'
 import type { ShellExecRequest } from './update.js'
@@ -122,11 +123,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object'
 }
 
+/**
+ * Create one promise-tail serializer for writes to the plugin row. A rejected
+ * write re-arms the tail so the next queued write still runs.
+ */
+export function createSerializedRowWriter(): <T>(work: () => Promise<T>) => Promise<T> {
+  let rowQueue: Promise<unknown> = Promise.resolve()
+  return function serializedRowWrite<T>(work: () => Promise<T>): Promise<T> {
+    const run = rowQueue.then(() => work(), () => work())
+    rowQueue = run.then(() => undefined, () => undefined)
+    return run
+  }
+}
+
 export const name = 'dsh-double-take'
 
 // The running plugin version. It mirrors package.json, and the update checker
 // compares it against the newest stable Git tag of the public repository.
-export const PLUGIN_VERSION = '0.8.0'
+export const PLUGIN_VERSION = '0.9.0'
 
 /**
  * Declarative row schema for the host settings service. Every field is volatile,
@@ -165,6 +179,11 @@ export const Config = z.object({
   // Durable topic memory travels in the same settings row, so it survives a
   // restart but a config save never resets it. Volatile like every other field.
   topicMemory: z.string().max(8192).volatile().default(''),
+  // Local metrics travel in the same row and survive a config save unchanged.
+  // Stored metrics can exceed the cap after a format change or manual edit.
+  // Normalize that persisted text to empty instead of rejecting plugin startup,
+  // while still rejecting wrong types and accepting at most the cap.
+  localMetrics: z.transform(z.string(), (value) => value.length > MAX_LOCAL_METRICS_CHARS ? '' : value).volatile().default(''),
 })
 
 // Every route path, method set, and body mode lives in ROUTE_CAPABILITIES in
@@ -285,6 +304,9 @@ export function apply(ctx: HostContext, rawConfig: unknown): void {
   const rawTopicMemory = initial !== null && typeof initial === 'object'
     ? (initial as Record<string, unknown>).topicMemory
     : undefined
+  const rawLocalMetrics = initial !== null && typeof initial === 'object'
+    ? (initial as Record<string, unknown>).localMetrics
+    : undefined
 
   // Gate first: an explicit blank provider or model disables the plugin
   // entirely, so it registers nothing and makes zero model calls. The automatic
@@ -299,6 +321,9 @@ export function apply(ctx: HostContext, rawConfig: unknown): void {
   }
 
   const settingsService = (): HostSettings | undefined => (typeof ctx.get === 'function' ? ctx.get('settings') : ctx.settings)
+  // One promise tail serializes every write to this plugin's row. A failed
+  // write re-arms the tail, so later queued work still runs.
+  const serializedRowWrite = createSerializedRowWriter()
   const engine = createEngine({
     config,
     getLlm: () => (typeof ctx.get === 'function' ? ctx.get('llm') : ctx.llm),
@@ -308,9 +333,26 @@ export function apply(ctx: HostContext, rawConfig: unknown): void {
     now: () => Date.now(),
     onError: (error) => warn(`reviewer call failed: ${describe(error)}`),
     topicMemory: typeof rawTopicMemory === 'string' ? rawTopicMemory : undefined,
+    localMetrics: typeof rawLocalMetrics === 'string' ? rawLocalMetrics : undefined,
+    localMetricsStore: {
+      writable: () => {
+        const settings = settingsService()
+        return settings !== undefined && settings !== null && typeof settings.update === 'function'
+      },
+      write: (blob: string) => serializedRowWrite(async (): Promise<'saved' | 'unavailable'> => {
+        const settings = settingsService()
+        if (settings === undefined || settings === null || typeof settings.update !== 'function') return 'unavailable'
+        await settings.update(ROW_ID, { localMetrics: blob })
+        return 'saved'
+      }),
+    },
     onDurableChange: (blob) => {
       try {
-        const write = settingsService()?.update?.(ROW_ID, { topicMemory: blob })
+        const write = serializedRowWrite(async () => {
+          const settings = settingsService()
+          if (settings === undefined || settings === null || typeof settings.update !== 'function') return
+          await settings.update(ROW_ID, { topicMemory: blob })
+        })
         // The host settings service may be unavailable (no write at all),
         // read-only (a rejected or throwing write), or synchronous. Memory
         // stays authoritative for this process in every failure case.
@@ -417,8 +459,17 @@ export function apply(ctx: HostContext, rawConfig: unknown): void {
       for (const warning of nextWarnings) warn(warning)
       // Merge rather than replace: a snapshot that has not yet observed a
       // just-persisted progress field must not erase it.
-      update.state = mergeUpdateState(update.state, snapshot)
-      updateChecker.refresh()
+      const previous = update.state
+      const next = mergeUpdateState(previous, snapshot)
+      update.state = next
+      // A metrics write persists through the same row and the host reports it as
+      // a volatile update. Only an update preference or scheduling change may
+      // re-arm discovery; unrelated notifications must leave its timers alone.
+      if (
+        previous.autoCheckUpdates !== next.autoCheckUpdates ||
+        previous.updateBehavior !== next.updateBehavior ||
+        previous.lastAutoCheckDate !== next.lastAutoCheckDate
+      ) updateChecker.refresh()
     } catch (error) {
       warn(`live config update failed; keeping the previous config: ${describe(error)}`)
     }
@@ -451,7 +502,9 @@ export function apply(ctx: HostContext, rawConfig: unknown): void {
         ...update.state,
         recentCheckDiagnostics: engine.config().recentCheckDiagnostics,
         topicMemory: engine.durableTopicMemory(),
+        localMetrics: engine.localMetricsSnapshot(),
       }),
+      serializedWrite: serializedRowWrite,
       // The settings card reads the bounded update status with the config, so
       // opening it never makes a second request and never triggers a check.
       updateStatus: () => updateChecker.status(),
@@ -475,6 +528,7 @@ export function apply(ctx: HostContext, rawConfig: unknown): void {
       explain: handlers.explain,
       config: configHandlers.config,
       update: updateHandlers.update,
+      metrics: handlers.metrics,
     }
     routeHandlers['self-check'] = createSelfCheckHandler({
       engine,

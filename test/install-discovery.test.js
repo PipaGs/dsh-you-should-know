@@ -79,12 +79,14 @@ test('a tag-pinned spec is discovered over an existing bare install', async () =
   assert.deepEqual(attributeInstall(before, after, spec), { name: NAME, installed: [NAME] })
 })
 
-test('the README documents only tag-pinned GitHub install addresses', async () => {
+test('every README documents only tag-pinned GitHub install addresses', async () => {
   const manifest = JSON.parse(await read('package.json'))
-  const specs = readmeInstallSpecs(await read('README.md'))
-  assert.ok(specs.length > 0, 'the README must document a dsh plugin add command')
-  for (const spec of specs) {
-    assert.equal(spec, pinnedSpec(manifest.version), `${spec} is not the pinned address for ${manifest.version}`)
-    assert.deepEqual(attributeInstall({ [NAME]: BARE }, { [NAME]: spec }, spec), { name: NAME, installed: [NAME] })
+  for (const path of ['README.md', 'README.ru.md', 'README.zh-CN.md', 'README.es.md']) {
+    const specs = readmeInstallSpecs(await read(path))
+    assert.ok(specs.length > 0, `${path} must document a dsh plugin add command`)
+    for (const spec of specs) {
+      assert.equal(spec, pinnedSpec(manifest.version), `${path}: ${spec} is not the pinned address for ${manifest.version}`)
+      assert.deepEqual(attributeInstall({ [NAME]: BARE }, { [NAME]: spec }, spec), { name: NAME, installed: [NAME] })
+    }
   }
 })

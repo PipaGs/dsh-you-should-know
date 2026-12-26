@@ -222,14 +222,25 @@ The self-check route answers only from in-process state and returns bounded JSON
   "authTransport": "host-authenticated-connection",
   "healthy": true,
   "configured": true,
-  "pluginVersion": "0.8.0",
-  "runtimeVersion": "0.8.0",
-  "installedVersion": "0.8.0",
+  "pluginVersion": "0.9.0",
+  "runtimeVersion": "0.9.0",
+  "installedVersion": "0.9.0",
   "runtimeStatus": "idle",
   "reviewerMode": "balanced",
-  "routes": [{ "name": "self-check", "methods": ["GET", "HEAD"], "registered": true }],
-  "capabilities": { "feedback": true, "explain": true, "evidence": true, "episodeTrigger": true, "adaptiveBudget": true, "updateChecker": true, "recentCheckDiagnostics": false },
-  "update": { "currentVersion": "0.8.0", "latestVersion": "", "latestTag": "", "installSpec": "", "source": "git-tags", "updateAvailable": false, "dismissed": false, "autoCheckUpdates": true, "updateBehavior": "ask-before-update", "automaticSupported": false, "lastAutoCheckDate": "", "lastCheckedAt": null, "lastResult": null }
+  "routes": [
+    { "name": "notes", "methods": ["GET", "HEAD"], "registered": true },
+    { "name": "history", "methods": ["GET", "HEAD"], "registered": true },
+    { "name": "dismiss", "methods": ["POST"], "registered": true },
+    { "name": "status", "methods": ["GET", "HEAD"], "registered": true },
+    { "name": "session", "methods": ["GET", "HEAD", "POST"], "registered": true },
+    { "name": "explain", "methods": ["POST"], "registered": true },
+    { "name": "config", "methods": ["GET", "HEAD", "POST"], "registered": true },
+    { "name": "update", "methods": ["GET", "HEAD", "POST"], "registered": true },
+    { "name": "self-check", "methods": ["GET", "HEAD"], "registered": true },
+    { "name": "metrics", "methods": ["GET", "HEAD"], "registered": true },
+  ],
+  "capabilities": { "feedback": true, "explain": true, "evidence": true, "episodeTrigger": true, "adaptiveBudget": true, "updateChecker": true, "recentCheckDiagnostics": false, "localMetrics": true },
+  "update": { "currentVersion": "0.9.0", "latestVersion": "", "latestTag": "", "installSpec": "", "source": "git-tags", "updateAvailable": false, "dismissed": false, "autoCheckUpdates": true, "updateBehavior": "ask-before-update", "automaticSupported": false, "lastAutoCheckDate": "", "lastCheckedAt": null, "lastResult": null }
 }
 ```
 
@@ -243,7 +254,7 @@ The self-check route answers only from in-process state and returns bounded JSON
 | `runtimeStatus` | The aggregate scheduler state across live sessions: `idle`, `reviewing`, `degraded`, `quota_exhausted`, `halted`, or `disposed`, most severe first, or `unknown`. |
 | `reviewerMode` | The effective global strictness mode id, or `null`. |
 | `routes` | One entry per registered route with its name, HTTP methods, and whether a handler is actually present. The list is the same compile-time table the host registers from, so it cannot drift. |
-| `capabilities` | The feature flags `feedback`, `explain`, `evidence`, `episodeTrigger`, `adaptiveBudget`, `updateChecker`, and `recentCheckDiagnostics` (the live opt-in value). |
+| `capabilities` | The feature flags `feedback`, `explain`, `evidence`, `episodeTrigger`, `adaptiveBudget`, `updateChecker`, `recentCheckDiagnostics` (the live opt-in value), and `localMetrics` (true when a metrics handler is present). |
 | `update` | The bounded update-checker state: version tags, the Git discovery source, the exact pinned target address, the install capability, the behavior enum, the local check date, and the last result. An `installSpec` that is not the exact pinned Git shape, and every unknown field, are dropped. |
 
 ### No public CLI path for external verification
@@ -301,8 +312,9 @@ Only a successful automatic check records the local date. The preference and the
 | `lastSeenLatestVersion` | empty | stable `vX.Y.Z` tag | The last release the check read; non-stable values are discarded. |
 | `dismissedUpdateVersion` | empty | stable `vX.Y.Z` tag | The version whose notice the human dismissed. |
 | `topicMemory` | empty | JSON string, at most 8192 characters | Durable settings-row field, not a reviewer config key: format version 1 with up to 64 `knew_it` topic records and up to 128 exact-repeat seen hashes. Each topic record stores up to 64 normalized lowercase word tokens from a note the user acknowledged with `knew_it` (the non-ASCII fallback may retain punctuation); these words are reconstructable from the blob and can reveal the acknowledged note body, and no full note text or excerpt is stored. Each seen hash is an 8-character deterministic FNV-1a hash of an exact dedupe key. It survives restarts and is preserved across automatic settings saves; a corrupt, unknown-version, or oversized value resets to empty, and clearing or replacing the row without it forgets it. |
+| `localMetrics` | empty | JSON string, at most 4096 characters | Durable settings-row field, not a reviewer config key: the version-1 aggregate metrics blob documented under [Local metrics](#local-metrics). It lives in the same `double-take` row, survives restarts, and is preserved across automatic settings saves. It stores only aggregate counts, token sums, and stream timings: no note text, source path, excerpt, prompt, conversation, or session id. A corrupt, unknown-version, or oversized value reads as the empty blob and becomes empty on the next write. |
 
-`topicMemory` is the only durable feedback state. It lives in the plugin's `double-take` settings row, is independent of session disposal, and stores no full note text or excerpt, source path, capsule, or conversation text. Notes themselves remain in-memory only.
+`topicMemory` and `localMetrics` are the durable feedback state. Both live in the plugin's `double-take` settings row, are independent of session disposal, and are preserved across automatic settings saves. `topicMemory` stores no full note text or excerpt, source path, capsule, or conversation text; `localMetrics` stores aggregate counters only. Notes themselves remain in-memory only.
 
 ## Install attribution and route discovery
 
@@ -340,11 +352,156 @@ All fields below are volatile: a patch edit or a settings save applies to the ru
 | `recentCheckDiagnostics` | `false` | boolean | Opt-in bounded in-memory recent-check history on the status route. |
 | `criticalOnly` | `false` | boolean | Show only critical findings in the active note-card stack; history, unresolved counts, and review cadence are unchanged. |
 
-The delivery-time provenance snapshot on each note has no config key: it records `mode` (the effective review mode), `kind` (the finding kind), `instructionsApplied` (true when trimmed `additionalInstructions` were nonblank), and `customPromptApplied` (true only when the effective mode was `custom` and the trimmed `customReviewerPrompt` was nonblank, not merely when a custom prompt is saved). Later config edits never rewrite the snapshot. `topicMemory` is a raw settings-row field only, documented with the row fields above.
+The delivery-time provenance snapshot on each note has no config key: it records `mode` (the effective review mode), `kind` (the finding kind), `instructionsApplied` (true when trimmed `additionalInstructions` were nonblank), and `customPromptApplied` (true only when the effective mode was `custom` and the trimmed `customReviewerPrompt` was nonblank, not merely when a custom prompt is saved). Later config edits never rewrite the snapshot. `topicMemory` and `localMetrics` are raw settings-row fields only, documented with the row fields above.
+
+## Web UI details
+
+The browser bundle (`lib/client.js`) renders the human-facing surfaces below; none of them writes to the agent context.
+
+- **Note card.** It mounts at `conversation.input.dock` above the composer. With no active note and no history it renders nothing: no label, border, or empty gap. Unresolved notes form a bounded, oldest-first stack of at most 12 per session, with the newest nearest the composer. The title is `Double Take`, or `Double Take · critical` for a critical note.
+- **Add to chat.** The control calls the composer's `inputActions.setDraft` with the finding's `action` when present, otherwise `Fix this reviewer finding: <note>`, plus `File: path:line` when the note has a source. It never sends, steers, or appends to the transcript. It writes no draft when the note, action, or source path contains a control character. The note resolves only after the draft write succeeds. **Dismiss** resolves it.
+- **Feedback.** **Knew it** suppresses the note's fingerprint and near-duplicates for the session. **Thanks** and a successful **Add to chat** reset the adaptive backoff. **Explain** fetches a cached, bounded explanation inline. About one in five dismissals offers optional reason chips after the dismissal: **Not relevant to this change**, **Too long / too much detail**, **Too minor to act on**, **Points at the wrong place**, or **Something else**. A chip never blocks or delays the dismissal; the host records at most one reason per note and never changes adaptive cadence.
+- **History.** It lists every stored note, newest first, with importance, text, timestamp, source, state (including `Closed (source touched)` for a host-set `auto_closed`), its explanation, and the provenance line. It reads once when opened and does not poll while closed.
+- **Critical only.** This control sits in the dock header next to **History** and filters the active stack to critical findings. When notes are hidden, the dock reports `N non-critical notes hidden` and offers **Show all**. History and unresolved counts still include every note. The choice is saved through the full config save and is a checkbox in the settings card.
+- **Digest cards.** Notes that share the same exact `source.path` render in one digest card headed `Double Take · N notes on <path>`. Each note keeps its own text and actions and resolves on its own; a digest with one remaining note becomes a normal card. Notes without a source never group.
+- **Provenance.** The line is built from a delivery-time snapshot: the effective review mode, the finding kind, `instructionsApplied` (renders `custom instructions applied` when trimmed `additionalInstructions` were nonblank), and `customPromptApplied` (renders `custom prompt applied` only when the effective mode was `custom` and trimmed `customReviewerPrompt` was nonblank). Later config edits never rewrite the snapshot. The exact source path is copyable; with the right-Sidebar navigation service mounted, **Open file** opens it at the stated line.
+- **Settings card.** Mounted at `plugins.bundle.config`: provider and model selects from the live registry (**Automatic** or a pinned pair), the reviewer mode with a one-line description, a `Custom reviewer prompt` textarea shown only in `Custom` mode, **Additional reviewer instructions**, the `Critical only` checkbox, the numeric gates, an **Updates** group (current and latest version, pinned address, automatic-check and update-behavior controls), **Save** disabled with an explanation when no writable settings service is available, and the **Diagnostics** and **Local metrics** fieldsets.
+- **Session header.** The action at `conversation.session.header.actions` shows the effective route and its source (session, global pin, or discovery), the runtime status, and the pending-note count. It also carries the session-only model override, the session-only mode, and **resume** after a quota pause.
+- **Refresh.** Delivery polls every 7 seconds (`POLL_MS = 7000`) while the page is visible, stops while it is hidden, and refreshes on return. Settings surfaces refresh on mount, focus, and connection reset. There is no push channel.
+
+The reviewer receives only the bounded excerpt and, for a meaningful episode, one bounded evidence capsule. Tool definitions, the system prompt, project instructions, attachments, and the rest of the session log are never sent. Notes are never persisted to the session log and never enter model context. The routes expose note text, an optional source path and action, a minimal provenance snapshot, and bounded counters; they never expose credentials, prompt text, conversation text, or the transcript. Cross-origin requests are rejected, and the excerpt is untrusted data.
+
+## Local metrics
+
+Double Take keeps always-on, local-only aggregate metrics for its own settings row (`double-take`) in the current profile on this device. Another profile has separate counters, this is not device-wide, and there is no per-session breakdown. The counters survive forgetting and disposing a session and survive restarts through the settings row. The existing per-session `status` snapshot and the opt-in `recentChecks` diagnostics remain separate and unchanged.
+
+### Version-1 schema
+
+The `localMetrics` row field stores compact JSON with this shape:
+
+```json
+{
+  "version": 1,
+  "since": 0,
+  "updatedAt": 0,
+  "reviews": {
+    "jobs": 0,
+    "calls": 0,
+    "outcomes": {
+      "noted": 0, "silent": 0, "empty": 0, "unparsed": 0,
+      "filtered": 0, "duplicate": 0, "suppressed": 0, "budget": 0,
+      "unroutable": 0, "error": 0, "aborted": 0, "halted": 0,
+      "queue_full": 0, "disposed": 0, "dropped": 0, "other": 0
+    }
+  },
+  "explain": {
+    "cached": 0,
+    "calls": 0,
+    "outcomes": { "ok": 0, "timeout": 0, "unparsable": 0, "failed": 0 }
+  },
+  "notes": {
+    "shown": 0,
+    "thanks": 0, "added_to_chat": 0, "knew_it": 0, "dismissed": 0, "auto_closed": 0
+  },
+  "tokens": {
+    "reviews": {
+      "inputTokens": { "sum": 0, "reported": 0 },
+      "outputTokens": { "sum": 0, "reported": 0 },
+      "totalTokens": { "sum": 0, "reported": 0 },
+      "cacheReadTokens": { "sum": 0, "reported": 0 },
+      "cacheWriteTokens": { "sum": 0, "reported": 0 },
+      "reasoningTokens": { "sum": 0, "reported": 0 }
+    },
+    "explain": {
+      "inputTokens": { "sum": 0, "reported": 0 },
+      "outputTokens": { "sum": 0, "reported": 0 },
+      "totalTokens": { "sum": 0, "reported": 0 },
+      "cacheReadTokens": { "sum": 0, "reported": 0 },
+      "cacheWriteTokens": { "sum": 0, "reported": 0 },
+      "reasoningTokens": { "sum": 0, "reported": 0 }
+    }
+  },
+  "timeMs": {
+    "reviews": { "totalMs": 0, "measuredCalls": 0 },
+    "explain": { "totalMs": 0, "measuredCalls": 0 }
+  }
+}
+```
+
+- `version` is always `1`. `since` is set to the wall-clock time of the first recorded event and kept; `updatedAt` is the later of the previous value and the current wall-clock time at each event. A pristine blob has both at 0. A valid non-empty blob has `since > 0` and `updatedAt >= since`.
+- `tokens.<scope>.<category>.sum` adds the last valid value reported for that category on each call that reported it. `.reported` is the number of calls that reported the category at least once, not the number of stream calls. `totalTokens` is never derived from input plus output. The six categories are exactly the DSH `TokenUsage` fields.
+- `timeMs.<scope>.totalMs` sums rounded whole milliseconds for measured provider stream calls; `.measuredCalls` counts them. No average is stored.
+- There is no per-call record, session id, note id, outcome text, error message, or install count.
+
+### What counts
+
+- **Reviews.** `reviews.jobs` increments once when a review job is admitted after all seven gates (the gates above return before this point, adding nothing). `reviews.calls` increments once per actual provider stream invocation in `attemptOnce`, including a synchronous throw from the invocation; a retry is another call, and returns before invocation add none. A route-unavailable job adds an `unroutable` outcome but no call. Each settled job adds exactly one raw outcome key: the full vocabulary is listed in the schema. These are the raw terminal statuses, not the diagnostic `silent` folding of `empty`, `unparsed`, `dropped`, and `filtered`. An unknown status goes to `other`; a route-time `unroutable` and an `observe` catch each count once. `quota_exhausted` is not an outcome: a quota pause keeps the job unsettled until a later resume or dispose. `sum(reviews.outcomes)` can be below `reviews.jobs` because of in-flight, quota-paused, or forgotten work; the UI calls this **Not settled** and not an error.
+- **Explain.** `explain.cached` increments on the existing cache branch, with no provider call and no outcome. A caller that joins a pending call adds nothing; only the caller that started the call counts. `explain.calls` increments when `llm.stream` is actually invoked, including a synchronous throw. Each such call ends in exactly one outcome: `ok`, `timeout`, `unparsable`, or `failed`. A request rejected before the model call (disposed, invalid, unknown note, unroutable, unavailable, or rate-limited) adds no call or outcome. At rest, `sum(explain.outcomes) == explain.calls`.
+- **Notes and reactions.** `notes.shown` increments when `deliverNote` returns a new note. `thanks`, `added_to_chat`, `knew_it`, and `dismissed` increment once for the first valid resolution of an unresolved note; repeats are ignored and `annotateDismissReason` adds no reaction. `auto_closed` increments once when a later completed turn auto-closes a note. The `notes.shown` and `reviews.outcomes.noted` counts of the same delivery are two sides of one event.
+- **Call meter.** Both provider stream paths share one meter. It starts a monotonic timer (`performance.now`, never the wall clock) immediately before the actual stream invocation (`streamFn` in `attemptOnce`, `llm.stream` in `consumeExplanation`) and finalizes exactly once at the settlement boundary: normal finish or stream end, a synchronous throw, an invalid iterable or iterator, a deadline timeout, abort, or closing the iterator at the reply cap. It always records a whole rounded millisecond sample, even when there is no usage or the usage is invalid. It measures the actual provider stream call, including time to first chunk and any wait before timeout; it excludes queue wait, routing and adaptive work, parsing, note delivery, and settings writes. Late usage, continuation, or errors after finalization are ignored.
+- **Usage.** A usage chunk has `chunk.type === "usage"` and `chunk.usage`. The meter keeps the last valid value for each of the six fields seen on one call and never adds two usage chunks. At finalization it adds each field once and increments `reported` only if at least one valid value was seen. A field is valid only when it is a finite non-negative integer; missing, null, NaN, Infinity, negative, fractional, or wrongly typed values are ignored individually and never treated as zero. A supplied zero is valid and counts as reported. Usage accepted before a later error, abort, or timeout stays counted. Because the review loop stops at the reply cap before later chunks, that call may have no usage; it does not read further chunks for it. Missing fields remain unknown.
+
+### Bounds and corrupt input
+
+`MAX_LOCAL_METRICS_CHARS = 4096` and `MAX_METRIC_VALUE = 999_999_999_999_999`. All counts, sums, and totals saturate at the cap; no addition overflows. A saturated value is displayed with a `+` and its derived average is omitted. A serialized document over 4096 characters is an error: the serializer keeps the previous stored blob and never writes the over-cap string.
+
+The parser accepts version `1` only. The root must be a plain object. Recognized fields that are present must have the exact named shapes and valid integer ranges; missing recognized fields default to zero, and unknown extra keys are ignored on read and dropped at the next serialization. Any wrong type, negative, fractional, non-finite, or out-of-range value, an invalid timestamp pair, a malformed required section, malformed JSON, a non-object root, an over-cap string, or any other version invalidates the whole blob; there is no partial salvage. An invalid blob reads as the all-zero version-1 blob with `since = updatedAt = 0`, and reads never throw. The corrupt stored text stays in place until the next metric change; the next change writes a fresh valid blob. A future-version blob is therefore not preserved on a downgrade. Reads are pure: they never write or count as usage.
+
+### Honest display
+
+- **Acted-on proxy.** `actedOn` is `notes.thanks + notes.added_to_chat`; its rate is `actedOn / notes.shown` when `shown > 0`, otherwise no rate (`null`, shown as **Not available**). The heading is exactly **Acted on (Thanks + Added to chat)** and the line is exactly "A reaction proxy, not a measured saving." `knew_it` and `dismissed` stay visible beside it. No label calls this saved tokens, saved time, saved money, or avoided reviews.
+- **Tokens.** For each scope and category, the average is `sum / reported` when `reported > 0`. Every token display carries `reported in R of C calls`, where C is `reviews.calls` or `explain.calls` for that scope. If R is 0, the display says `not reported by the provider`, never zero tokens. There is no combined cross-category sum.
+- **Time.** The time average is `totalMs / measuredCalls` when `measuredCalls > 0`. The label calls it provider stream time, not time saved. Tokens and time are never converted to currency; there is no price table, dollar estimate, or saved-token formula.
+- **Outcomes.** The UI shows the nonzero outcome counts and can show their sum. It shows `Not settled: N` only when `jobs > sum(outcomes)`, as in-flight, quota-paused, or forgotten work, never as a failure; it does not compute a success rate.
+- **Timestamps and empty state.** Timestamps are shown as ISO UTC; the empty blob shows `No metrics recorded yet` instead of the groups. Number formatting stays English (`Intl.NumberFormat("en-US")`).
+
+### Settings UI
+
+The **Local metrics** fieldset sits in the existing settings card next to **Diagnostics**. Its only entry point is **Show metrics**, which toggles to **Hide metrics** and controls an `aria-expanded` result region. It fetches only when opened, never on mount, shows a loading text, and fetches again on a later open; closing hides content. A request guard ignores a stale late response. A network or HTTP error shows `Could not load local metrics.` and leaves the control usable. The fieldset works with a read-only or disabled config, after a failed settings Save, and when the settings config is missing: it reads the local route, not the settings form, and it depends on neither `writable` nor `storage.state`. There is no polling, JSON view, export, clearing control, or refresh timer.
+
+The fieldset renders, in English and with English number formatting: `Recorded since <ISO UTC>` and `Last change <ISO UTC>` when non-empty, otherwise `No metrics recorded yet.`. It shows:
+
+1. **Reviews** — jobs, calls, every nonzero outcome (`No outcomes yet.` when there are none), and `Not settled: N` only when `jobs > sum(outcomes)` (in-flight, quota-paused, or forgotten work, not a failure).
+2. **Explain** — calls, cached, and every nonzero outcome (`No outcomes yet.` when there are none).
+3. **Notes and reactions** — shown, Thanks, Added to chat, Knew it, Dismissed, and auto-closed, plus the **Acted on (Thanks + Added to chat)** proxy, count, rate, and the exact line "A reaction proxy, not a measured saving." A zero `shown` gives **Not available**, never `NaN`, `Infinity`, or a fake `0%`.
+4. **Tokens** — Reviews and Explain separately, all six categories, each with its sum; `reported in R of C calls`; its average when R > 0; and `not reported by the provider` when R = 0. A saturated sum gets `+` and no average. No combined cross-category sum.
+5. **Provider stream time** — Reviews and Explain separately, the total milliseconds or a readable ms/s value, `measuredCalls`, and the mean when `measuredCalls > 0`. It says this is time in model streams, not time saved.
+6. **Saving** — the exact storage line: saved: `Saved in this profile on this device.`; pending: `Saving in this profile on this device…`; unsaved: `Not saved in this profile on this device yet.` plus `The host did not accept the last write. New metrics are kept in memory and retried on the next change.`; unavailable: `Not saved: host settings are unavailable.` plus `New metrics are kept in memory.`.
+
+No raw error text, note text, or source path is shown, and there is no dollar sign. No review success rate is computed.
+
+### Persistence, state, and the route
+
+Every metric mutation updates the timestamps and serializes the latest blob. Persistence is a host settings merge update containing only `{ "localMetrics": "<blob>" }` for the `double-take` row; metrics never use replace. Writes are asynchronous and coalesced: at most one is in flight, newer changes mark the latest snapshot pending, and after a success the newest blob is written once. There is no polling timer and no background retry timer. A failed write stays in memory and is retried on the next metric change, while the previous persisted blob stays safe. If the host stops while a write is pending, the latest change is lost; there is no shutdown flush.
+
+`storage.state` is runtime-only (never stored in the schema) and is one of:
+
+| State | Meaning |
+|---|---|
+| `saved` | There are no unsaved in-memory changes. This is the initial state and does not imply that a write happened. |
+| `pending` | A write is scheduled or in flight, or newer changes await it. |
+| `unsaved` | The latest write threw or rejected. The previous persisted blob stays. |
+| `unavailable` | The host settings service or its `update` method is missing. |
+
+A read-only host is discovered only when a write fails; it reports `unsaved`, not `unavailable`. The route returns `200` with the in-memory metrics in every state and never includes a raw error message.
+
+The read-only `GET`/`HEAD /api/dsh-double-take/metrics` route takes no `sessionId` or query input and uses the same Host/Origin fence and browser-session authentication as the other plugin routes. `GET` returns `200` and exactly this response shape (sample abbreviated; the real `metrics` is the full version-1 schema):
+
+```json
+{ "ok": true, "metrics": { "version": 1, "since": 0, "updatedAt": 0, "reviews": {}, "explain": {}, "notes": {}, "tokens": {}, "timeMs": {} }, "storage": { "state": "saved" } }
+```
+
+`HEAD` returns the same status with no body, and other methods get `405`. A corrupt stored blob returns the empty schema, never an error. The route never writes, counts, or resets anything; there is no reset, export, clear, or install-count field or control.
+
+The schema field is `z.transform(z.string(), (value) => value.length > MAX_LOCAL_METRICS_CHARS ? '' : value).volatile().default('')`, where `MAX_LOCAL_METRICS_CHARS` is `4096`. The raw initial value is read before `normalizeConfig()`, including malformed or oversized text; the parser then returns the empty blob without throwing. Later `updateConfig` and live config changes never reset or reload the accumulator. Settings saves preserve both `topicMemory` and `localMetrics`: an in-process row writer serializes only the existing `topicMemory` callback, the `localMetrics` callback, and config-handler `settings.update`/`settings.replace` calls. `preserveFields()` is evaluated inside that slot, so a config replace includes the newest values of both fields; any metric mutation during a replace is persisted by the next queued write. The queue continues after a rejection. The update checker's `persist` stays outside this queue and is unchanged.
+
+### Install counts
+
+A local plugin cannot know installations: there is no device identifier, telemetry upload, or registration, and no field in the schema, route, or UI reports an install count. For 0.9.0 this is docs-only. A maintainer may consult the public npm download point for package `dsh-double-take` only if that package is actually published there and the endpoint returns data, and the public GitHub repository counters for `PipaGs/dsh-double-take` when available. Availability and exact URLs are [UNVERIFIED], and the plugin makes no network request for them. A recorded snapshot must name its source and retrieval date, and must state that npm downloads count package fetches, not distinct users or successful installs (CI, mirrors, and repeated installs inflate them), and that GitHub stars, forks, and release-asset downloads do not count git clones and are not installs. Omit the snapshot when data is unavailable, and never present these numbers as Double Take installs. There is no collector script and no dynamic network call in 0.9.0.
 
 ## Limitations
 
-- Notes themselves are in-memory only; a host restart forgets them. The bounded `knew_it` topic tokens and 8-character deterministic FNV-1a exact-repeat seen hashes live in the settings row's `topicMemory` field and survive restarts. The stored topic words are reconstructable and can reveal the acknowledged note body; no full note text or excerpt is stored.
+- Notes themselves are in-memory only; a host restart forgets them. The bounded `knew_it` topic tokens and 8-character deterministic FNV-1a exact-repeat seen hashes live in the settings row's `topicMemory` field and survive restarts. The stored topic words are reconstructable and can reveal the acknowledged note body; no full note text or excerpt is stored. The aggregate `localMetrics` counters also survive restarts through the same row; they hold no note text either.
 - Dismissal is durable for the page and the host process, not across restarts; dismissal reason counts, rule-proposal declines, and cached explanations are also in-memory only.
 - Polling is not a push channel: a note can take up to one poll interval to appear.
 - There is no CLI or headless delivery: the note card, the Plugins settings card, and the session header action are the only surfaces, and all three need the GUI's web server.
@@ -360,10 +517,22 @@ The delivery-time provenance snapshot on each note has no config key: it records
 - Current DSH has no native plugin auto-update and no public update API a plugin may call, so the plugin only checks and notifies; installing a found release, and the Desktop restart it needs, stay manual.
 - The explicit host language seam is the `locale` settings namespace's `preference` field, read through the public `settings.describe()` form projection; DSH exposes no host-side locale service, and with no stored preference the host has no language signal at all. The message branch of the priority is model-side language inference, so it is not deterministic the way the host-tag branch is.
 - Structured shell exit codes and touched file paths are only partly available from public event metadata: `tool/result` carries paths only for tools that define a presentation meta, and a shell exit code appears only inside rendered output text, which the capsule deliberately excludes. Both are reported as unavailable rather than read from raw arguments or output. Because those paths exist only for tools that define a presentation meta, source-touch `auto_closed` is best-effort and never triggers from raw arguments or rendered output.
-- UI strings and all shipped or public text are English-only by design; a source-level test rejects CJK, Cyrillic, Greek, and Hangul ranges in addition to unrelated project references.
+- UI strings and all shipped or public text are English-only by design, except the three owner-approved translated README files (`README.ru.md`, `README.zh-CN.md`, `README.es.md`), which are the only allowed non-English repository prose. A source-level test rejects CJK, Cyrillic, Greek, and Hangul ranges in addition to unrelated project references.
 
 ## Test coverage
 
 The suite covers adaptive DeepSeek route discovery, the documented and installed-style route variants, arbitrary exact overrides, partial pins, the blank-config gate, no-route fail-quiet and route recovery, live reconfiguration, the strict verdict shape, silent/malformed/non-text verdicts, deduplication, cooldown, the delta gate, the bounded event window and gap recovery, tool-event flood retention, session scoping and dismissal, the optional note source schema and its exact-path-only prompt invariant, the per-note source storage and dismissal, the bounded multi-note stack and its deliberate order, the copyable-source and Open file navigation seams, the Add to chat draft write with its one-click-one-insertion and Enter-submits-only lifecycle and its never-send guarantee, the connection bridge route shape for the combined GET/HEAD/POST routes, the status pending-note count after dismissal, the bounded client resolution memory, the resolve API with its exact `dismissed` and `added_to_chat` actions, the bounded and session-isolated notification history and its UI, the read-only status diagnostics, connection Fetch route registration with Request/Response semantics and bodyless HEAD responses, the document-relative browser URLs, bounded context, the adaptive response-language directive, deterministic language-skill detection with a three-skill cap and no keyword guessing, the single-reviewer guard, the browser bundle envelope, and the human-only source invariant. It also covers the per-session runtime queue and counters, transient retry and permanent/quota classification, the whole-call deadline, backlog flushing, and resume; the volatile config live-update path; the settings persistence split (reset for automatic, merge for pinned); the config and session routes; the settings card and session-header model override; the adaptive review profile, the reviewer strictness modes with their deterministic threshold gating, verbatim additional-instruction composition, diagnostics non-leak, and per-session mode override isolation, and the editable Custom reviewer prompt with its verbatim replacement composition and host-row persistence. The package declares no runtime dependencies of its own: its only non-relative import is the host-provided `@deepseek-ai/schemastery` Config schema, and installation ships the committed build instead of compiling it. Development enforces the generated-output contract with two gates: `npm run typecheck` compiles `src/**/*.ts` with TypeScript 7.0.2 and requires zero diagnostics, and `npm run check:drift` rebuilds the sources into an ignored scratch directory and requires the committed `lib/*.js` to match byte for byte.
 
 The suite also covers the update checker: the stable-tag parser and comparator, the latest-release payload (drafts and prereleases ignored), the exact pinned install-spec string, the once-per-day scheduler (startup due/not-due, the failed check that does not stamp, the manual check that bypasses the guard, crossing midnight, disabling, and re-enabling), local-midnight calendar math across a DST transition, bounded and malformed responses, the request payload (only the release URL and a cancellation signal), the update route and its persistence, the update fields in the row schema, the preservation of the update state across an automatic reviewer save, and the settings card's update controls, notice, dismissal, and no-install guarantee.
+
+Local metrics and the 0.9.0 documentation gates have their own coverage. `test/metrics.test.js` covers the version-1 schema, parser rejection, serializer, saturation, and call meter. `test/metrics-runtime.test.js` and `test/metrics-explain.test.js` cover stream invocation, usage, timing, settlement, and late data. `test/metrics-capture.test.js` covers review jobs and raw outcomes, notes, and reactions. `test/metrics-persistence.test.js` covers merge-only coalesced writes, failed retry, read-only and unavailable states, and serialized row writers. `test/metrics-route.test.js` covers the GET/HEAD route, a corrupt stored value, and the storage state. Local metrics cases in `test/client-ui.test.js` cover the on-open fetch, loading, error, read-only form, proxy wording, and storage states. The documentation gates cover release consistency, rename acceptance, repository language, install discovery, and the invariant; the release tests also pin the 0.9.0 mirrors, the version-neutral migration, and the shortened English docs. `npm run check:js` covers `lib/metrics.js`.
+
+## Development and gates
+
+`src/*.ts` is the source of truth and `lib/*.js` is its committed output. Both change together: run `npm run build` after any source edit, because an install ships the committed files and never compiles them. The source is authored in TypeScript `7.0.2`, which is pinned and was verified against the npm `latest` dist-tag at the same version.
+
+`npm run typecheck` runs `tsc -p tsconfig.json --noEmit` and requires zero diagnostics; `npm run build` writes `lib/*.js`. `npm run check` runs typecheck, build drift, and `node --check` on every shipped file; `npm test` runs `check:js` plus the full `node --test` suite. `npm run check:drift` rebuilds `src/` into an ignored scratch directory and requires `lib/*.js` to match byte for byte, so a stale or hand-edited build fails the gate.
+
+`npm run smoke:local` packs the tree, installs that tarball into a scratch directory under `node_modules/`, and checks the install: the tarball file list, the absent install hooks, the main and subpath exports, the `Config` schema, and the browser bundle envelope. It uses the workspace npm cache and reaches the network only when npm cannot resolve the `@deepseek-ai/schemastery` peer from that cache; passing a `github:` spec as its argument always installs from the network. The tests and the dev-only scripts stay JavaScript on purpose: the tests read the exact committed `lib/*.js` an install loads, and the scripts run directly under Node without a build.
+
+The versioned upstream baseline and read-only adoption workflow live in [docs/upstream/](./upstream/README.md). Its [workflow.md](./upstream/workflow.md) describes a reproducible, read-only triage process: it records facts and dispositions, and every real gap becomes its own separately scoped task before any code, prompt, or config changes.

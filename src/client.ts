@@ -42,6 +42,7 @@ window.__ModuleLoader__.load({
     const UPDATE_URL = 'api/dsh-double-take/update'
     const EXPLAIN_URL = 'api/dsh-double-take/explain'
     const SELF_CHECK_URL = 'api/dsh-double-take/self-check'
+    const METRICS_URL = 'api/dsh-double-take/metrics'
     // Matches the host's maxTrackedSessions so the page-lifetime memory cannot
     // outgrow the host table it mirrors.
     const MAX_RESOLVED_SESSIONS = 200
@@ -2124,6 +2125,308 @@ window.__ModuleLoader__.load({
       return value !== null && typeof value === 'object'
     }
 
+    type LocalMetricsStorageState = 'saved' | 'pending' | 'unsaved' | 'unavailable'
+
+    interface LocalMetricsOutcomeCounts {
+      readonly [key: string]: number
+    }
+
+    interface LocalMetricsTokenValue {
+      readonly sum: number
+      readonly reported: number
+    }
+
+    interface LocalMetricsTokenScope {
+      readonly [key: string]: LocalMetricsTokenValue
+    }
+
+    interface LocalMetricsTimeScope {
+      readonly totalMs: number
+      readonly measuredCalls: number
+    }
+
+    interface LocalMetricsData {
+      readonly version: 1
+      readonly since: number
+      readonly updatedAt: number
+      readonly reviews: { readonly jobs: number; readonly calls: number; readonly outcomes: LocalMetricsOutcomeCounts }
+      readonly explain: { readonly cached: number; readonly calls: number; readonly outcomes: LocalMetricsOutcomeCounts }
+      readonly notes: LocalMetricsOutcomeCounts
+      readonly tokens: { readonly reviews: LocalMetricsTokenScope; readonly explain: LocalMetricsTokenScope }
+      readonly timeMs: { readonly reviews: LocalMetricsTimeScope; readonly explain: LocalMetricsTimeScope }
+    }
+
+    interface LocalMetricsPayload {
+      readonly metrics: LocalMetricsData
+      readonly storage: { readonly state: LocalMetricsStorageState }
+    }
+
+    const METRICS_REGION_ID = 'double-take-local-metrics'
+    const METRICS_MAX_VALUE = 999999999999999
+    const METRICS_LOAD_ERROR = 'Could not load local metrics.'
+    const METRICS_LOADING_TEXT = 'Loading metrics…'
+    const METRICS_REVIEW_OUTCOMES: readonly string[] = ['noted', 'silent', 'empty', 'unparsed', 'filtered', 'duplicate', 'suppressed', 'budget', 'unroutable', 'error', 'aborted', 'halted', 'queue_full', 'disposed', 'dropped', 'other']
+    const METRICS_EXPLAIN_OUTCOMES: readonly string[] = ['ok', 'timeout', 'unparsable', 'failed']
+    const METRICS_NOTE_KEYS: readonly string[] = ['shown', 'thanks', 'added_to_chat', 'knew_it', 'dismissed', 'auto_closed']
+    const METRICS_TOKEN_CATEGORIES: readonly { readonly field: string; readonly label: string }[] = [
+      { field: 'inputTokens', label: 'Input tokens' },
+      { field: 'outputTokens', label: 'Output tokens' },
+      { field: 'totalTokens', label: 'Total tokens' },
+      { field: 'cacheReadTokens', label: 'Cache read tokens' },
+      { field: 'cacheWriteTokens', label: 'Cache write tokens' },
+      { field: 'reasoningTokens', label: 'Reasoning tokens' },
+    ]
+    const METRICS_SAVING_LINES: Readonly<Record<LocalMetricsStorageState, readonly string[]>> = {
+      saved: ['Saved in this profile on this device.'],
+      pending: ['Saving in this profile on this device…'],
+      unsaved: [
+        'Not saved in this profile on this device yet.',
+        'The host did not accept the last write. New metrics are kept in memory and retried on the next change.',
+      ],
+      unavailable: [
+        'Not saved: host settings are unavailable.',
+        'New metrics are kept in memory.',
+      ],
+    }
+    const LOCAL_METRICS_NUMBER_FORMAT = new Intl.NumberFormat('en-US')
+    const LOCAL_METRICS_PERCENT_FORMAT = new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 1 })
+    const LOCAL_METRICS_SECTION_STYLE = { marginTop: 8, fontSize: 12 }
+    const LOCAL_METRICS_HEADING_STYLE = { margin: 0, fontSize: 12 }
+    const LOCAL_METRICS_SUBHEADING_STYLE = { margin: '6px 0 0', fontSize: 12, fontWeight: 600 }
+    const LOCAL_METRICS_LINE_STYLE = { margin: '2px 0 0', fontSize: 12 }
+    const LOCAL_METRICS_MUTED_STYLE = { margin: '2px 0 0', fontSize: 12, opacity: 0.8 }
+    const LOCAL_METRICS_LIST_STYLE = { margin: '2px 0 0', paddingLeft: 18, fontSize: 12 }
+
+    function localMetricsRecord(value: unknown): Record<string, unknown> | null {
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+      return value as Record<string, unknown>
+    }
+
+    function localMetricsInteger(value: unknown): number | null {
+      return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= METRICS_MAX_VALUE ? value : null
+    }
+
+    function localMetricsCounts(value: unknown, keys: readonly string[]): LocalMetricsOutcomeCounts | null {
+      const source = localMetricsRecord(value)
+      if (source === null) return null
+      const counts: Record<string, number> = {}
+      for (const key of keys) {
+        const count = localMetricsInteger(source[key])
+        if (count === null) return null
+        counts[key] = count
+      }
+      return counts
+    }
+
+    function localMetricsTokenScope(value: unknown): LocalMetricsTokenScope | null {
+      const source = localMetricsRecord(value)
+      if (source === null) return null
+      const scope: Record<string, LocalMetricsTokenValue> = {}
+      for (const category of METRICS_TOKEN_CATEGORIES) {
+        const entry = localMetricsRecord(source[category.field])
+        if (entry === null) return null
+        const sum = localMetricsInteger(entry.sum)
+        const reported = localMetricsInteger(entry.reported)
+        if (sum === null || reported === null) return null
+        scope[category.field] = { sum, reported }
+      }
+      return scope
+    }
+
+    function localMetricsTimeScope(value: unknown): LocalMetricsTimeScope | null {
+      const source = localMetricsRecord(value)
+      if (source === null) return null
+      const totalMs = localMetricsInteger(source.totalMs)
+      const measuredCalls = localMetricsInteger(source.measuredCalls)
+      if (totalMs === null || measuredCalls === null) return null
+      return { totalMs, measuredCalls }
+    }
+
+    /** Validate the read-only metrics route response without importing host code. */
+    function readLocalMetricsPayload(value: unknown): LocalMetricsPayload | null {
+      const envelope = localMetricsRecord(value)
+      if (envelope === null || envelope.ok !== true) return null
+      const metrics = localMetricsRecord(envelope.metrics)
+      const storage = localMetricsRecord(envelope.storage)
+      if (metrics === null || storage === null || metrics.version !== 1) return null
+      const since = localMetricsInteger(metrics.since)
+      const updatedAt = localMetricsInteger(metrics.updatedAt)
+      if (since === null || updatedAt === null) return null
+      if (since === 0 ? updatedAt !== 0 : updatedAt < since) return null
+      const reviews = localMetricsRecord(metrics.reviews)
+      const explain = localMetricsRecord(metrics.explain)
+      const tokens = localMetricsRecord(metrics.tokens)
+      const timeMs = localMetricsRecord(metrics.timeMs)
+      if (reviews === null || explain === null || tokens === null || timeMs === null) return null
+      const reviewJobs = localMetricsInteger(reviews.jobs)
+      const reviewCalls = localMetricsInteger(reviews.calls)
+      const explainCached = localMetricsInteger(explain.cached)
+      const explainCalls = localMetricsInteger(explain.calls)
+      if (reviewJobs === null || reviewCalls === null || explainCached === null || explainCalls === null) return null
+      const reviewOutcomes = localMetricsCounts(reviews.outcomes, METRICS_REVIEW_OUTCOMES)
+      const explainOutcomes = localMetricsCounts(explain.outcomes, METRICS_EXPLAIN_OUTCOMES)
+      const notes = localMetricsCounts(metrics.notes, METRICS_NOTE_KEYS)
+      if (reviewOutcomes === null || explainOutcomes === null || notes === null) return null
+      const reviewTokens = localMetricsTokenScope(tokens.reviews)
+      const explainTokens = localMetricsTokenScope(tokens.explain)
+      if (reviewTokens === null || explainTokens === null) return null
+      const reviewTime = localMetricsTimeScope(timeMs.reviews)
+      const explainTime = localMetricsTimeScope(timeMs.explain)
+      if (reviewTime === null || explainTime === null) return null
+      const state = storage.state
+      if (state !== 'saved' && state !== 'pending' && state !== 'unsaved' && state !== 'unavailable') return null
+      return {
+        metrics: {
+          version: 1,
+          since,
+          updatedAt,
+          reviews: { jobs: reviewJobs, calls: reviewCalls, outcomes: reviewOutcomes },
+          explain: { cached: explainCached, calls: explainCalls, outcomes: explainOutcomes },
+          notes,
+          tokens: { reviews: reviewTokens, explain: explainTokens },
+          timeMs: { reviews: reviewTime, explain: explainTime },
+        },
+        storage: { state },
+      }
+    }
+
+    async function fetchLocalMetrics(): Promise<LocalMetricsPayload | null> {
+      try {
+        const response = await fetch(METRICS_URL, { cache: 'no-store' })
+        if (response.ok !== true) return null
+        const payload: unknown = await response.json()
+        return readLocalMetricsPayload(payload)
+      } catch (error) {
+        return null
+      }
+    }
+
+    function formatLocalMetricsCount(value: number): string {
+      const formatted = LOCAL_METRICS_NUMBER_FORMAT.format(value)
+      return value >= METRICS_MAX_VALUE ? formatted + '+' : formatted
+    }
+
+    function formatLocalMetricsAverage(value: number): string {
+      return formatLocalMetricsCount(Math.round(value))
+    }
+
+    function formatLocalMetricsRate(actedOn: number, shown: number): string {
+      if (shown === 0 || shown >= METRICS_MAX_VALUE || actedOn >= METRICS_MAX_VALUE) return 'Not available'
+      return LOCAL_METRICS_PERCENT_FORMAT.format(actedOn / shown)
+    }
+
+    function renderLocalMetricsOutcomes(outcomes: LocalMetricsOutcomeCounts, keys: readonly string[]): unknown {
+      const visible = keys.filter((key) => (outcomes[key] || 0) > 0)
+      if (visible.length === 0) return h('p', { style: LOCAL_METRICS_LINE_STYLE }, 'No outcomes yet.')
+      return h('ul', { style: LOCAL_METRICS_LIST_STYLE },
+        visible.map((key) => h('li', { key, 'data-outcome': key }, key + ': ' + formatLocalMetricsCount(outcomes[key] || 0))))
+    }
+
+    function renderLocalMetricsReviews(metrics: LocalMetricsData): unknown {
+      const outcomes = metrics.reviews.outcomes
+      const outcomeTotal = METRICS_REVIEW_OUTCOMES.reduce((total, key) => Math.min(METRICS_MAX_VALUE, total + (outcomes[key] || 0)), 0)
+      const notSettled = metrics.reviews.jobs > outcomeTotal ? metrics.reviews.jobs - outcomeTotal : 0
+      return h('section', { 'data-metrics-group': 'reviews', style: LOCAL_METRICS_SECTION_STYLE },
+        h('h4', { style: LOCAL_METRICS_HEADING_STYLE }, 'Reviews'),
+        h('p', { style: LOCAL_METRICS_LINE_STYLE }, 'Jobs: ' + formatLocalMetricsCount(metrics.reviews.jobs)),
+        h('p', { style: LOCAL_METRICS_LINE_STYLE }, 'Calls: ' + formatLocalMetricsCount(metrics.reviews.calls)),
+        renderLocalMetricsOutcomes(outcomes, METRICS_REVIEW_OUTCOMES),
+        notSettled > 0 ? h('p', { style: LOCAL_METRICS_LINE_STYLE }, 'Not settled: ' + formatLocalMetricsCount(notSettled)) : null,
+        notSettled > 0 ? h('p', { style: LOCAL_METRICS_MUTED_STYLE }, 'This is in-flight, quota-paused, or forgotten work, not a failure.') : null)
+    }
+
+    function renderLocalMetricsExplain(metrics: LocalMetricsData): unknown {
+      return h('section', { 'data-metrics-group': 'explain', style: LOCAL_METRICS_SECTION_STYLE },
+        h('h4', { style: LOCAL_METRICS_HEADING_STYLE }, 'Explain'),
+        h('p', { style: LOCAL_METRICS_LINE_STYLE }, 'Calls: ' + formatLocalMetricsCount(metrics.explain.calls)),
+        h('p', { style: LOCAL_METRICS_LINE_STYLE }, 'Cached: ' + formatLocalMetricsCount(metrics.explain.cached)),
+        renderLocalMetricsOutcomes(metrics.explain.outcomes, METRICS_EXPLAIN_OUTCOMES))
+    }
+
+    function renderLocalMetricsNotes(metrics: LocalMetricsData): unknown {
+      const notes = metrics.notes
+      const shown = notes.shown || 0
+      const thanks = notes.thanks || 0
+      const addedToChat = notes.added_to_chat || 0
+      const actedOn = Math.min(METRICS_MAX_VALUE, thanks + addedToChat)
+      return h('section', { 'data-metrics-group': 'notes', style: LOCAL_METRICS_SECTION_STYLE },
+        h('h4', { style: LOCAL_METRICS_HEADING_STYLE }, 'Notes and reactions'),
+        h('p', { style: LOCAL_METRICS_LINE_STYLE }, 'shown: ' + formatLocalMetricsCount(shown)),
+        h('p', { style: LOCAL_METRICS_LINE_STYLE }, 'Thanks: ' + formatLocalMetricsCount(thanks)),
+        h('p', { style: LOCAL_METRICS_LINE_STYLE }, 'Added to chat: ' + formatLocalMetricsCount(addedToChat)),
+        h('p', { style: LOCAL_METRICS_LINE_STYLE }, 'Knew it: ' + formatLocalMetricsCount(notes.knew_it || 0)),
+        h('p', { style: LOCAL_METRICS_LINE_STYLE }, 'Dismissed: ' + formatLocalMetricsCount(notes.dismissed || 0)),
+        h('p', { style: LOCAL_METRICS_LINE_STYLE }, 'auto-closed: ' + formatLocalMetricsCount(notes.auto_closed || 0)),
+        h('h5', { style: LOCAL_METRICS_SUBHEADING_STYLE }, 'Acted on (Thanks + Added to chat)'),
+        h('p', { style: LOCAL_METRICS_LINE_STYLE }, 'Acted on count: ' + formatLocalMetricsCount(actedOn)),
+        h('p', { style: LOCAL_METRICS_LINE_STYLE }, 'Acted on rate: ' + formatLocalMetricsRate(actedOn, shown) + ' (' + formatLocalMetricsCount(actedOn) + ' of ' + formatLocalMetricsCount(shown) + ' shown)'),
+        h('p', { style: LOCAL_METRICS_MUTED_STYLE }, 'A reaction proxy, not a measured saving.'))
+    }
+
+    function renderLocalMetricsTokenScope(scope: string, label: string, tokens: LocalMetricsTokenScope, calls: number): unknown {
+      const items = METRICS_TOKEN_CATEGORIES.map((category) => {
+        const entry = tokens[category.field] || { sum: 0, reported: 0 }
+        const reportedText = formatLocalMetricsCount(entry.reported)
+        const callsText = formatLocalMetricsCount(calls)
+        let line = category.label + ': not reported by the provider; reported in ' + reportedText + ' of ' + callsText + ' calls'
+        if (entry.reported > 0) {
+          line = category.label + ': ' + formatLocalMetricsCount(entry.sum) + ' total; reported in ' + reportedText + ' of ' + callsText + ' calls'
+          if (entry.sum < METRICS_MAX_VALUE) {
+            line += '; average ' + formatLocalMetricsAverage(entry.sum / entry.reported) + ' per reported call'
+          }
+        }
+        return h('li', { key: category.field, 'data-token': category.field }, line)
+      })
+      return h('div', { 'data-token-scope': scope, style: { marginTop: 8 } },
+        h('h5', { style: LOCAL_METRICS_SUBHEADING_STYLE }, label),
+        h('ul', { style: LOCAL_METRICS_LIST_STYLE }, items))
+    }
+
+    function renderLocalMetricsTokens(metrics: LocalMetricsData): unknown {
+      return h('section', { 'data-metrics-group': 'tokens', style: LOCAL_METRICS_SECTION_STYLE },
+        h('h4', { style: LOCAL_METRICS_HEADING_STYLE }, 'Tokens'),
+        renderLocalMetricsTokenScope('reviews', 'Reviews', metrics.tokens.reviews, metrics.reviews.calls),
+        renderLocalMetricsTokenScope('explain', 'Explain', metrics.tokens.explain, metrics.explain.calls))
+    }
+
+    function renderLocalMetricsTimeScope(scope: string, label: string, time: LocalMetricsTimeScope): unknown {
+      let line = label + ': total ' + formatLocalMetricsCount(time.totalMs) + ' ms; measured calls: ' + formatLocalMetricsCount(time.measuredCalls)
+      if (time.measuredCalls > 0 && time.totalMs < METRICS_MAX_VALUE) {
+        line += '; mean ' + formatLocalMetricsAverage(time.totalMs / time.measuredCalls) + ' ms per measured call'
+      }
+      return h('p', { 'data-time-scope': scope, style: LOCAL_METRICS_LINE_STYLE }, line)
+    }
+
+    function renderLocalMetricsTime(metrics: LocalMetricsData): unknown {
+      return h('section', { 'data-metrics-group': 'stream-time', style: LOCAL_METRICS_SECTION_STYLE },
+        h('h4', { style: LOCAL_METRICS_HEADING_STYLE }, 'Provider stream time'),
+        h('p', { style: LOCAL_METRICS_LINE_STYLE }, 'Provider stream time is time spent in model streams, not time saved.'),
+        renderLocalMetricsTimeScope('reviews', 'Reviews', metrics.timeMs.reviews),
+        renderLocalMetricsTimeScope('explain', 'Explain', metrics.timeMs.explain))
+    }
+
+    function renderLocalMetricsSaving(state: LocalMetricsStorageState): unknown {
+      return h('section', { 'data-metrics-group': 'saving', 'data-storage-state': state, style: LOCAL_METRICS_SECTION_STYLE },
+        h('h4', { style: LOCAL_METRICS_HEADING_STYLE }, 'Saving'),
+        ...METRICS_SAVING_LINES[state].map((line, index) => h('p', { key: index, style: LOCAL_METRICS_LINE_STYLE }, line)))
+    }
+
+    function renderLocalMetrics(payload: LocalMetricsPayload): unknown {
+      const metrics = payload.metrics
+      if (metrics.since === 0) {
+        return h('p', { style: LOCAL_METRICS_LINE_STYLE }, 'No metrics recorded yet.')
+      }
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+        h('p', { style: LOCAL_METRICS_LINE_STYLE }, 'Recorded since ' + new Date(metrics.since).toISOString()),
+        h('p', { style: LOCAL_METRICS_LINE_STYLE }, 'Last change ' + new Date(metrics.updatedAt).toISOString()),
+        renderLocalMetricsReviews(metrics),
+        renderLocalMetricsExplain(metrics),
+        renderLocalMetricsNotes(metrics),
+        renderLocalMetricsTokens(metrics),
+        renderLocalMetricsTime(metrics),
+        renderLocalMetricsSaving(payload.storage.state))
+    }
+
     /**
      * The Plugins settings card. It is registered under the bundle's key and is
      * entirely host-backed: the form reads the live config and catalog and
@@ -2144,8 +2447,13 @@ window.__ModuleLoader__.load({
       const [selfCheck, setSelfCheck] = useState<SelfCheckPayload | null>(null)
       const [selfCheckBusy, setSelfCheckBusy] = useState(false)
       const [selfCheckError, setSelfCheckError] = useState('')
+      const [metricsOpen, setMetricsOpen] = useState(false)
+      const [metricsLoading, setMetricsLoading] = useState(false)
+      const [metricsData, setMetricsData] = useState<LocalMetricsPayload | null>(null)
+      const [metricsError, setMetricsError] = useState('')
       const [reconnectCheck, setReconnectCheck] = useState(0)
       const generation = useRef(0)
+      const metricsGeneration = useRef(0)
       const mounted = useRef(true)
 
       useEffect(() => () => {
@@ -2355,6 +2663,32 @@ window.__ModuleLoader__.load({
         setSelfCheck(payload)
       }
 
+      /** Toggle the read-only Local metrics view; every open fetches fresh counters. */
+      async function toggleMetrics() {
+        if (metricsOpen) {
+          metricsGeneration.current += 1
+          setMetricsOpen(false)
+          setMetricsLoading(false)
+          setMetricsData(null)
+          setMetricsError('')
+          return
+        }
+        const id = metricsGeneration.current + 1
+        metricsGeneration.current = id
+        setMetricsOpen(true)
+        setMetricsLoading(true)
+        setMetricsData(null)
+        setMetricsError('')
+        const payload = await fetchLocalMetrics()
+        if (!mounted.current || id !== metricsGeneration.current) return
+        setMetricsLoading(false)
+        if (payload === null) {
+          setMetricsError(METRICS_LOAD_ERROR)
+          return
+        }
+        setMetricsData(payload)
+      }
+
       /**
        * Copy the exact pinned install spec when the page grants a clipboard
        * write. The spec is always visible as selectable text, so this is a
@@ -2390,6 +2724,14 @@ window.__ModuleLoader__.load({
       const targetSpec = typeof updateView.installSpec === 'string' && updateView.installSpec !== '' ? updateView.installSpec : ''
       const selfCheckRestart = selfCheck !== null ? restartState(selfCheck.runtimeVersion, selfCheck.installedVersion) : 'unavailable'
       const selfCheckHealthy = selfCheck !== null && selfCheck.healthy === true
+      const metricsState = !metricsOpen ? 'closed' : metricsLoading ? 'loading' : metricsError !== '' ? 'error' : metricsData !== null ? 'ready' : 'loading'
+      const metricsContent = metricsState === 'error'
+        ? h('p', { style: { margin: 0, fontSize: 12 } }, metricsError)
+        : metricsState === 'loading'
+          ? h('p', { style: { margin: 0, fontSize: 12 } }, METRICS_LOADING_TEXT)
+          : metricsState === 'ready' && metricsData !== null
+            ? renderLocalMetrics(metricsData)
+            : null
 
       return h('section', { style: { padding: '4px 0', display: 'flex', flexDirection: 'column', gap: 2 } },
         h('h3', { style: { margin: 0, fontSize: 14 } }, 'Double Take'),
@@ -2609,7 +2951,23 @@ window.__ModuleLoader__.load({
               selfCheckRestart === 'unavailable'
                 ? h('p', { style: { margin: 0, opacity: 0.8 } }, 'The installed or running package version is unavailable, so a restart comparison is not shown.')
                 : null)
-            : null))
+            : null),
+        h('fieldset', { style: { border: 'none', margin: '14px 0 0', padding: 0 } },
+          h('legend', { style: { fontSize: 12, opacity: 0.8, padding: 0 } }, 'Local metrics'),
+          h('p', { style: { margin: '4px 0 0', fontSize: 12, opacity: 0.8 } }, 'Shows local counters recorded by this plugin in this DSH profile.'),
+          h('button', {
+            type: 'button',
+            style: BUTTON_STYLE,
+            'aria-expanded': metricsOpen,
+            'aria-controls': METRICS_REGION_ID,
+            onClick: toggleMetrics,
+          }, metricsOpen ? 'Hide metrics' : 'Show metrics'),
+          h('div', {
+            id: METRICS_REGION_ID,
+            'data-metrics-state': metricsState,
+            'aria-live': 'polite',
+            style: { marginTop: 6, fontSize: 12, display: 'flex', flexDirection: 'column', gap: 2 },
+          }, metricsContent)))
     }
 
     /** The session-header action's owner props; one session id. */
