@@ -8,7 +8,7 @@
 
 独立的评审模型会读取每个已完成的根回合，并在人类可能遗漏重要内容时在输入框上方显示一张可关闭的便笺卡片；任何内容都不会进入智能体的上下文。
 
-其思路仿照 Claude Code 的 *You Should Know*。版本 `0.9.0`，MIT。深层契约见 [docs/reference.md](./docs/reference.md)。
+其思路仿照 Claude Code 的 *You Should Know*。版本 `0.9.1`，MIT。深层契约见 [docs/reference.md](./docs/reference.md)。
 
 ## 它做什么
 
@@ -27,7 +27,7 @@
 宿主端和浏览器端两部分都是提交在仓库中的 `lib/*.js`，由 `src/` 构建，因此安装不需要源码构建，也不会运行 `prepare` 或 `install` 钩子。请安装不可变的发布 ref：
 
 ```sh
-dsh plugin --profile <profile> add github:PipaGs/dsh-double-take#v0.9.0
+dsh plugin --profile <profile> add github:PipaGs/dsh-double-take#v0.9.1
 ```
 
 固定 ref 会保留安装归属；请在 Desktop 的 **Add plugin** 对话框中输入同一地址。此捆绑包让路由保持自动：插件会在第一个符合条件的回合发现一条 DeepSeek 路由和一个稳定的聊天模型，如果没有路由则保持沉默。
@@ -88,7 +88,8 @@ dsh plugin --profile <profile> add github:PipaGs/dsh-double-take#v0.9.0
 
 Double Take 会在本设备上此配置档案设置行中的此插件 `localMetrics` 字段里保存始终开启的本地指标；它不是全设备范围的。这些指标聚合评审、Explain、便笺和反应次数、token 类别以及提供方的流式输出时间。
 `localMetrics` 和 `topicMemory` 是持久字段；便笺、忽略、Explain 结果和历史记录会随会话重置。
-指标不存储便笺文本、源路径、摘录、提示词或对话，也不发送任何内容作为遥测。界面不宣称节省 token、节省时间或金钱；npm 下载量和 GitHub 计数器并不是安装量。
+`topicMemory` 存储从你通过 **Knew it** 确认的便笺重建出的规范化 token。这些 token 可能揭示已确认便笺的正文：拼接这些 token 可以复现规范化后的正文；当短便笺或 CJK 文本归一化为单个 token 时，这个 token 本身就是整个规范化正文。
+`localMetrics` 不存储便笺文本、源路径、摘录、提示词或对话，也不发送任何内容作为遥测。界面不宣称节省 token、节省时间或金钱；npm 下载量和 GitHub 计数器并不是安装量。
 
 评审者只接收有界摘录和证据胶囊：没有系统提示词、项目指令、工具定义或附件。便笺从不进入转录文本，路由使用浏览器会话。详情见[本地指标](./docs/reference.md#local-metrics)、[限制](./docs/reference.md#limitations)。
 

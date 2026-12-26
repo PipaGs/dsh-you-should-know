@@ -184,18 +184,21 @@ async function loadDock(options = {}) {
   const responses = new Map()
   const historyResponses = new Map()
   const requests = []
-  const config = {
-    mode: 'automatic',
-    reviewerMode: 'balanced',
-    additionalInstructions: '',
-    customReviewerPrompt: '',
-    minDeltaChars: 1200,
-    cooldownTurns: 3,
-    maxContextMessages: 12,
-    maxTokens: 768,
-    maxReviewerCallsPerHour: 8,
-    criticalOnly: false,
-    ...(options.config || {}),
+  const configState = {
+    config: {
+      mode: 'automatic',
+      reviewerMode: 'balanced',
+      additionalInstructions: '',
+      customReviewerPrompt: '',
+      minDeltaChars: 1200,
+      cooldownTurns: 3,
+      maxContextMessages: 12,
+      maxTokens: 768,
+      maxReviewerCallsPerHour: 8,
+      criticalOnly: false,
+      ...(options.config || {}),
+    },
+    revision: options.revision,
   }
 
   const documentMock = {
@@ -211,15 +214,28 @@ async function loadDock(options = {}) {
 
   const fetchMock = async (url, init = {}) => {
     if (init && init.method === 'POST') {
-      requests.push({ method: 'POST', url, body: JSON.parse(init.body) })
+      const body = JSON.parse(init.body)
+      requests.push({ method: 'POST', url, body })
       dismissUrls.push(url)
-      dismissCalls.push(JSON.parse(init.body))
+      dismissCalls.push(body)
+      if (url.startsWith('api/dsh-double-take/config') && typeof options.configPost === 'function') {
+        const response = await options.configPost(body, configState)
+        return { ok: response.status >= 200 && response.status < 300, json: async () => response.body }
+      }
       return { ok: true, json: async () => ({ ok: true, dismissed: true }) }
     }
     fetchCalls.push(url)
     requests.push({ method: 'GET', url })
     if (url.startsWith('api/dsh-double-take/config')) {
-      return { ok: true, json: async () => ({ ok: true, writable: true, config }) }
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          writable: true,
+          config: { ...configState.config },
+          ...(configState.revision !== undefined ? { revision: configState.revision } : {}),
+        }),
+      }
     }
     if (url.startsWith('api/dsh-double-take/history')) {
       const historySessionId = new URL(url, 'http://localhost').searchParams.get('sessionId')
@@ -234,6 +250,7 @@ async function loadDock(options = {}) {
     const historyCount = !Array.isArray(payload) && payload && Number.isInteger(payload.historyCount) ? payload.historyCount : 0
     const envelope = { ok: true, notes, historyCount }
     if (!Array.isArray(payload) && payload && 'ruleProposal' in payload) envelope.ruleProposal = payload.ruleProposal
+    if (!Array.isArray(payload) && payload && typeof payload.criticalOnly === 'boolean') envelope.criticalOnly = payload.criticalOnly
     return { ok: true, json: async () => envelope }
   }
 
@@ -282,6 +299,7 @@ async function loadDock(options = {}) {
     responses,
     historyResponses,
     requests,
+    configState,
     runIntervals() {
       for (const fn of intervals) if (fn) fn()
     },
@@ -553,6 +571,15 @@ function findTextButton(node, text) {
   return found
 }
 
+function findAriaButton(node, label) {
+  let found = null
+  walk(node, (entry) => {
+    if (found !== null || typeof entry !== 'object' || entry === null || entry.type !== 'button') return
+    if (entry.props && entry.props['aria-label'] === label) found = entry
+  })
+  return found
+}
+
 async function flushDock() {
   for (let index = 0; index < 4; index += 1) await flushAsync()
 }
@@ -561,8 +588,9 @@ function configUrl(url) {
   return url.startsWith('api/dsh-double-take/config')
 }
 
-test('Add to instructions fetches the current config and posts every field with the sentence appended', async () => {
+test('Add to instructions fetches the current config and posts a narrow patch with the sentence appended', async () => {
   const env = await loadDock({
+    revision: 3,
     config: {
       reviewerMode: 'strict',
       additionalInstructions: 'Existing instruction.',
@@ -593,24 +621,15 @@ test('Add to instructions fetches the current config and posts every field with 
   const configPosts = env.requests.filter((request) => request.method === 'POST' && configUrl(request.url))
   assert.equal(configPosts.length, 1)
   assert.deepEqual(configPosts[0].body, {
-    mode: 'automatic',
-    reviewerMode: 'strict',
-    additionalInstructions: 'Existing instruction. ' + RULE_SENTENCE,
-    customReviewerPrompt: 'Custom prompt',
-    minDeltaChars: 1200,
-    cooldownTurns: 3,
-    maxContextMessages: 12,
-    maxTokens: 768,
-    maxReviewerCallsPerHour: 9,
-    criticalOnly: true,
+    patch: { additionalInstructions: 'Existing instruction. ' + RULE_SENTENCE },
+    expectedRevision: 3,
   })
-  assert.equal(Object.prototype.hasOwnProperty.call(configPosts[0].body, 'provider'), false)
-  assert.equal(Object.prototype.hasOwnProperty.call(configPosts[0].body, 'model'), false)
+  assert.deepEqual(Object.keys(configPosts[0].body.patch), ['additionalInstructions'])
   assert.equal(findTextButton(view.output, 'Add to instructions'), null, 'a successful Add removes the card')
   view.unmount()
 })
 
-test('Add to instructions keeps the pinned provider and model in the full config payload', async () => {
+test('Add to instructions does not resend the pinned provider and model in its patch', async () => {
   const env = await loadDock({
     config: {
       mode: 'pinned',
@@ -630,19 +649,220 @@ test('Add to instructions keeps the pinned provider and model in the full config
   const configPosts = env.requests.filter((request) => request.method === 'POST' && configUrl(request.url))
   assert.equal(configPosts.length, 1)
   assert.deepEqual(configPosts[0].body, {
-    mode: 'pinned',
-    provider: 'alpha',
-    model: 'a-model',
-    reviewerMode: 'custom',
-    additionalInstructions: RULE_SENTENCE,
-    customReviewerPrompt: 'Only the custom prompt.',
-    minDeltaChars: 1200,
-    cooldownTurns: 3,
-    maxContextMessages: 12,
-    maxTokens: 768,
-    maxReviewerCallsPerHour: 7,
-    criticalOnly: false,
+    patch: { additionalInstructions: RULE_SENTENCE },
   })
+  assert.equal(Object.hasOwn(configPosts[0].body, 'expectedRevision'), false)
+  view.unmount()
+})
+
+
+test('Add to instructions retries once after a stale-config conflict and keeps a concurrent critical-only toggle', async () => {
+  let attempts = 0
+  const env = await loadDock({
+    revision: 1,
+    config: {
+      mode: 'automatic',
+      provider: 'alpha',
+      reviewerMode: 'strict',
+      additionalInstructions: 'Existing instruction.',
+      criticalOnly: false,
+    },
+    configPost(body, state) {
+      attempts += 1
+      if (attempts === 1) {
+        state.config = { ...state.config, criticalOnly: true }
+        state.revision = 2
+        return { status: 409, body: { ok: false, error: 'stale-config' } }
+      }
+      state.config = { ...state.config, ...body.patch }
+      state.revision = (state.revision || 0) + 1
+      return { status: 200, body: { ok: true, config: { ...state.config }, revision: state.revision } }
+    },
+  })
+  env.responses.set('A', { notes: [], historyCount: 0, ruleProposal: { reasonId: 'too_verbose', sentence: RULE_SENTENCE } })
+  const view = env.runtime.mount(env.Dock, { sessionId: 'A' })
+  await flushDock()
+  findTextButton(view.output, 'Add to instructions').props.onClick()
+  await flushDock()
+  const configPosts = env.requests.filter((request) => request.method === 'POST' && configUrl(request.url))
+  assert.equal(configPosts.length, 2)
+  assert.deepEqual(configPosts.map((request) => request.body), [
+    { patch: { additionalInstructions: 'Existing instruction. ' + RULE_SENTENCE }, expectedRevision: 1 },
+    { patch: { additionalInstructions: 'Existing instruction. ' + RULE_SENTENCE }, expectedRevision: 2 },
+  ])
+  for (const request of configPosts) {
+    const index = env.requests.indexOf(request)
+    assert.equal(env.requests[index - 1].method, 'GET')
+    assert.ok(configUrl(env.requests[index - 1].url), 'each attempt reads fresh config first')
+  }
+  assert.equal(env.configState.config.additionalInstructions, 'Existing instruction. ' + RULE_SENTENCE)
+  assert.equal(env.configState.config.criticalOnly, true)
+  assert.equal(env.configState.config.provider, 'alpha')
+  assert.equal(env.configState.config.reviewerMode, 'strict')
+  assert.equal(env.configState.revision, 3)
+  assert.equal(findTextButton(view.output, 'Add to instructions'), null, 'the retried Add succeeds')
+  view.unmount()
+})
+
+test('critical-only toggle retries once after a stale-config conflict and keeps concurrent instructions', async () => {
+  let attempts = 0
+  const env = await loadDock({
+    revision: 5,
+    config: {
+      mode: 'automatic',
+      model: 'a-model',
+      reviewerMode: 'balanced',
+      additionalInstructions: 'Keep this.',
+      criticalOnly: false,
+    },
+    configPost(body, state) {
+      attempts += 1
+      if (attempts === 1) {
+        state.config = { ...state.config, additionalInstructions: 'Fresh instruction.' }
+        state.revision = 6
+        return { status: 409, body: { ok: false, error: 'stale-config' } }
+      }
+      state.config = { ...state.config, ...body.patch }
+      state.revision = (state.revision || 0) + 1
+      return { status: 200, body: { ok: true, config: { ...state.config }, revision: state.revision } }
+    },
+  })
+  env.responses.set('A', () => [
+    { id: 'A:1', note: 'Critical finding.', importance: 'critical' },
+    { id: 'A:2', note: 'High finding.', importance: 'high' },
+  ])
+  const view = env.runtime.mount(env.Dock, { sessionId: 'A' })
+  await flushDock()
+  const toggle = findAriaButton(view.output, 'Critical only')
+  assert.ok(toggle)
+  assert.equal(toggle.props['aria-pressed'], false)
+  toggle.props.onClick()
+  await flushDock()
+  const configPosts = env.requests.filter((request) => request.method === 'POST' && configUrl(request.url))
+  assert.equal(configPosts.length, 2)
+  assert.deepEqual(configPosts.map((request) => request.body), [
+    { patch: { criticalOnly: true }, expectedRevision: 5 },
+    { patch: { criticalOnly: true }, expectedRevision: 6 },
+  ])
+  for (const request of configPosts) {
+    const index = env.requests.indexOf(request)
+    assert.equal(env.requests[index - 1].method, 'GET')
+    assert.ok(configUrl(env.requests[index - 1].url), 'each attempt reads fresh config first')
+  }
+  assert.equal(env.configState.config.criticalOnly, true)
+  assert.equal(env.configState.config.additionalInstructions, 'Fresh instruction.')
+  assert.equal(env.configState.config.model, 'a-model')
+  assert.equal(Object.hasOwn(env.configState.config, 'provider'), false)
+  assert.equal(env.configState.revision, 7)
+  assert.equal(findAriaButton(view.output, 'Critical only').props['aria-pressed'], true)
+  view.unmount()
+})
+
+test('Add to instructions recomputes its patch from fresh instructions after a stale-config conflict', async () => {
+  let attempts = 0
+  const env = await loadDock({
+    revision: 10,
+    config: { additionalInstructions: 'Existing instruction.', criticalOnly: false },
+    configPost(body, state) {
+      attempts += 1
+      if (attempts === 1) {
+        state.config = { ...state.config, additionalInstructions: 'Concurrent instruction.' }
+        state.revision = 11
+        return { status: 409, body: { ok: false, error: 'stale-config' } }
+      }
+      state.config = { ...state.config, ...body.patch }
+      state.revision = (state.revision || 0) + 1
+      return { status: 200, body: { ok: true, config: { ...state.config }, revision: state.revision } }
+    },
+  })
+  env.responses.set('A', { notes: [], historyCount: 0, ruleProposal: { reasonId: 'too_verbose', sentence: RULE_SENTENCE } })
+  const view = env.runtime.mount(env.Dock, { sessionId: 'A' })
+  await flushDock()
+  findTextButton(view.output, 'Add to instructions').props.onClick()
+  await flushDock()
+  const configPosts = env.requests.filter((request) => request.method === 'POST' && configUrl(request.url))
+  assert.equal(configPosts.length, 2)
+  assert.deepEqual(configPosts.map((request) => request.body), [
+    { patch: { additionalInstructions: 'Existing instruction. ' + RULE_SENTENCE }, expectedRevision: 10 },
+    { patch: { additionalInstructions: 'Concurrent instruction. ' + RULE_SENTENCE }, expectedRevision: 11 },
+  ])
+  assert.equal(env.configState.config.additionalInstructions, 'Concurrent instruction. ' + RULE_SENTENCE)
+  assert.equal(env.configState.revision, 12)
+  assert.equal(findTextButton(view.output, 'Add to instructions'), null)
+  view.unmount()
+})
+
+test('Add to instructions rechecks the character limit from fresh instructions after a stale-config conflict', async () => {
+  const initialInstructions = 'a'.repeat(1900)
+  const env = await loadDock({
+    revision: 10,
+    config: { additionalInstructions: initialInstructions, criticalOnly: false },
+    configPost(body, state) {
+      state.config = { ...state.config, additionalInstructions: 'x'.repeat(2000) }
+      state.revision = 11
+      return { status: 409, body: { ok: false, error: 'stale-config' } }
+    },
+  })
+  env.responses.set('A', { notes: [], historyCount: 0, ruleProposal: { reasonId: 'too_verbose', sentence: RULE_SENTENCE } })
+  const view = env.runtime.mount(env.Dock, { sessionId: 'A' })
+  await flushDock()
+  findTextButton(view.output, 'Add to instructions').props.onClick()
+  await flushDock()
+  const configPosts = env.requests.filter((request) => request.method === 'POST' && configUrl(request.url))
+  assert.equal(configPosts.length, 1, 'the retry stops before posting an over-limit instruction')
+  assert.deepEqual(configPosts[0].body, {
+    patch: { additionalInstructions: initialInstructions + ' ' + RULE_SENTENCE },
+    expectedRevision: 10,
+  })
+  assert.equal(env.configState.config.additionalInstructions, 'x'.repeat(2000))
+  assert.equal(env.configState.revision, 11)
+  const add = findTextButton(view.output, 'Add to instructions')
+  assert.ok(add)
+  assert.equal(add.props.disabled, true)
+  assert.ok(textOf(view.output).includes('Adding this rule would exceed the 2000-character instruction limit.'))
+  view.unmount()
+})
+
+test('Add to instructions reports stale-config after a second conflict', async () => {
+  const env = await loadDock({
+    revision: 1,
+    config: { additionalInstructions: 'Existing instruction.' },
+    configPost(body, state) {
+      state.revision += 1
+      return { status: 409, body: { ok: false, error: 'stale-config' } }
+    },
+  })
+  env.responses.set('A', { notes: [], historyCount: 0, ruleProposal: { reasonId: 'too_verbose', sentence: RULE_SENTENCE } })
+  const view = env.runtime.mount(env.Dock, { sessionId: 'A' })
+  await flushDock()
+  findTextButton(view.output, 'Add to instructions').props.onClick()
+  await flushDock()
+  const configPosts = env.requests.filter((request) => request.method === 'POST' && configUrl(request.url))
+  assert.equal(configPosts.length, 2)
+  assert.deepEqual(configPosts.map((request) => request.body.expectedRevision), [1, 2])
+  assert.ok(textOf(view.output).includes('Add failed: stale-config'))
+  view.unmount()
+})
+
+test('critical-only toggle reports stale-config after a second conflict', async () => {
+  const env = await loadDock({
+    revision: 3,
+    config: { criticalOnly: false },
+    configPost(body, state) {
+      state.revision += 1
+      return { status: 409, body: { ok: false, error: 'stale-config' } }
+    },
+  })
+  env.responses.set('A', () => [{ id: 'A:1', note: 'High finding.', importance: 'high' }])
+  const view = env.runtime.mount(env.Dock, { sessionId: 'A' })
+  await flushDock()
+  findAriaButton(view.output, 'Critical only').props.onClick()
+  await flushDock()
+  const configPosts = env.requests.filter((request) => request.method === 'POST' && configUrl(request.url))
+  assert.equal(configPosts.length, 2)
+  assert.deepEqual(configPosts.map((request) => request.body.expectedRevision), [3, 4])
+  assert.ok(textOf(view.output).includes('Critical only failed: stale-config'))
+  assert.equal(findAriaButton(view.output, 'Critical only').props['aria-pressed'], false)
   view.unmount()
 })
 

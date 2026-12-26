@@ -37,8 +37,8 @@ import { PLUGIN_VERSION } from '../lib/index.js'
 import { compareVersions, parseStableTag } from '../lib/update.js'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const CURRENT = '0.9.0'
-const PREVIOUS = '0.8.0'
+const CURRENT = '0.9.1'
+const PREVIOUS = '0.9.0'
 const README_TRANSLATIONS = ['README.ru.md', 'README.zh-CN.md', 'README.es.md']
 
 // A literal dot in a version must not act as a RegExp wildcard.

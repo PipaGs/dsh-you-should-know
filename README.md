@@ -6,7 +6,7 @@ A quiet, **human-only** second-opinion watcher for [DeepSeek Harness](https://gi
 
 A separate reviewer model reads each completed root turn and shows a dismissible note card above the composer when the human likely missed something important; nothing enters the agent's context.
 
-The intent mirrors Claude Code's *You Should Know*. Version `0.9.0`, MIT. Deep contracts live in [docs/reference.md](./docs/reference.md).
+The intent mirrors Claude Code's *You Should Know*. Version `0.9.1`, MIT. Deep contracts live in [docs/reference.md](./docs/reference.md).
 
 ## What it does
 
@@ -25,7 +25,7 @@ Notes live in host memory. Only the browser reads notes and local metrics over a
 The host and browser halves are committed `lib/*.js` built from `src/`, so installation needs no source build and runs no `prepare` or `install` hook. Install an immutable release ref:
 
 ```sh
-dsh plugin --profile <profile> add github:PipaGs/dsh-double-take#v0.9.0
+dsh plugin --profile <profile> add github:PipaGs/dsh-double-take#v0.9.1
 ```
 
 The pinned ref keeps install attribution; enter the same address in the Desktop **Add plugin** dialog. The bundle leaves the route automatic: the plugin discovers a DeepSeek route and a stable chat model on the first qualifying turn, or stays silent with no route.
@@ -86,7 +86,8 @@ The settings card includes **Local metrics** and diagnostics; the session header
 
 Double Take keeps always-on local metrics in this plugin's `localMetrics` field in this profile's settings row on this device; it is not device-wide. They aggregate review, Explain, note, and reaction counts, token categories, and provider stream time.
 `localMetrics` and `topicMemory` are the durable fields; notes, dismissals, Explain results, and history reset with the session.
-Metrics store no note text, source path, excerpt, prompt, or conversation, and nothing is sent as telemetry. The UI makes no saved-token, saved-time, or money claim; npm downloads and GitHub counters are not installs.
+`topicMemory` stores normalized tokens reconstructed from notes you acknowledge with **Knew it**. Those tokens can reveal the acknowledged note body: joining them can reproduce the normalized body, and when a short note or CJK text normalizes to a single token, that token alone is the whole normalized body.
+`localMetrics` stores no note text, source path, excerpt, prompt, or conversation, and nothing is sent as telemetry. The UI makes no saved-token, saved-time, or money claim; npm downloads and GitHub counters are not installs.
 
 The reviewer receives only the bounded excerpt and evidence capsule: no system prompt, project instructions, tool definitions, or attachments. Notes never enter the transcript, and routes use the browser session. Details: [local metrics](./docs/reference.md#local-metrics), [limitations](./docs/reference.md#limitations).
 

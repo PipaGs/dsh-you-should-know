@@ -425,16 +425,48 @@ interface NodeResponse {
 
 /** The host settings members the config route calls. */
 interface SettingsService {
-  update?: (rowId: string, patch: Record<string, unknown>) => unknown
-  replace?: (rowId: string, patch: Record<string, unknown>) => unknown
+  describe?: () => unknown
+  update?: (rowId: string, patch: Record<string, unknown>, expectedRevision?: number) => unknown
+  replace?: (rowId: string, patch: Record<string, unknown>, expectedRevision?: number) => unknown
 }
 
 /** A settings service whose write methods were checked for use. */
-type WritableSettings = Required<SettingsService>
+type WritableSettings = Required<Pick<SettingsService, 'update' | 'replace'>>
 
 /** Whether a host settings service exposes both write methods. */
 function isWritableSettings(value: SettingsService | null | undefined): value is WritableSettings {
   return value !== null && value !== undefined && typeof value.update === 'function' && typeof value.replace === 'function'
+}
+
+/** Whether an error is the host's settings revision conflict. */
+export function isSettingsConflict(error: unknown): boolean {
+  return isPlainObject(error) && error.code === 'SETTINGS_CONFLICT'
+}
+
+/**
+ * Read the row's current settings revision from the host's synchronous
+ * descriptor, when the host exposes one.
+ *
+ * @param settings - the host settings service, when mounted.
+ * @param rowId - the settings namespace the plugin row lives in.
+ * @returns the non-negative integer revision, or undefined when unavailable.
+ */
+export function readSettingsRevision(settings: SettingsService | null | undefined, rowId: string): number | undefined {
+  if (settings === null || settings === undefined || typeof settings.describe !== 'function') return undefined
+  let descriptors: unknown
+  try {
+    descriptors = settings.describe()
+  } catch (error) {
+    return undefined
+  }
+  if (!Array.isArray(descriptors)) return undefined
+  const entries: readonly unknown[] = descriptors
+  for (const descriptor of entries) {
+    if (!isPlainObject(descriptor) || descriptor.ns !== rowId) continue
+    const revision = descriptor.revision
+    return typeof revision === 'number' && Number.isInteger(revision) && revision >= 0 ? revision : undefined
+  }
+  return undefined
 }
 
 /** Whether one untrusted value is an exact feedback resolution. */
@@ -445,8 +477,9 @@ function isResolution(value: unknown): value is FeedbackResolution {
 /** The validation result of one config write. */
 type ValidateResult =
   | { ok: false; error: string }
-  | { ok: true; mode: 'automatic'; fields: Record<string, unknown> }
-  | { ok: true; mode: 'pinned'; provider: string; model: string; fields: Record<string, unknown> }
+  | { ok: true; kind: 'patch'; fields: Record<string, unknown>; expectedRevision?: number }
+  | { ok: true; kind: 'full'; mode: 'automatic'; fields: Record<string, unknown>; expectedRevision?: number }
+  | { ok: true; kind: 'full'; mode: 'pinned'; provider: string; model: string; fields: Record<string, unknown>; expectedRevision?: number }
 
 /** One config route option set. */
 interface ConfigHandlerOptions {
@@ -536,6 +569,8 @@ interface SessionState {
   lastOutcome: string | null
   lastNote: StoredNote | null
   reviewMode: ReviewMode
+  reviewInstructionsApplied: boolean
+  reviewCustomPromptApplied: boolean
   reviewExcerpt: string
   runtime?: SessionRuntime
 }
@@ -1650,11 +1685,12 @@ export function dedupeKey(note: unknown): string {
   const trimmed = note.trim()
   if (trimmed === '') return ''
   const normalized = trimmed
+    .normalize('NFKC')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
     .trim()
     .replace(/\s+/g, ' ')
-  // A note with no ASCII alphanumerics still needs a stable comparison key.
+  // A note with no letters, marks, or numbers still needs a stable comparison key.
   return normalized === '' ? trimmed.toLowerCase().slice(0, 200) : normalized
 }
 
@@ -1791,8 +1827,9 @@ export function createEngine(options: EngineOptions) {
   })
   function acknowledgeLocalMetricsPersisted(blob: string): void {
     if (blob !== metrics.serialized()) return
-    if (pendingLocalMetricsBlob !== null) return
     if (localMetricsWriteInFlight && localMetricsWriteInFlightBlob !== blob) return
+    if (pendingLocalMetricsBlob !== null && pendingLocalMetricsBlob !== blob) return
+    if (pendingLocalMetricsBlob === blob) pendingLocalMetricsBlob = null
     localMetricsStorageState = 'saved'
   }
   const recordMetric = (mutate: () => void): void => {
@@ -1960,12 +1997,12 @@ export function createEngine(options: EngineOptions) {
     // a quotation stores none.
     if (verdict.because !== undefined) note.because = verdict.because
     // The provenance snapshot captures the effective mode and the delivery-time
-    // config; a later config change never rewrites a stored snapshot.
+    // prompt-time flags; a later config change never rewrites a stored snapshot.
     note.provenance = {
       mode: state.reviewMode,
       kind: note.kind,
-      instructionsApplied: config.additionalInstructions.trim() !== '',
-      customPromptApplied: state.reviewMode === 'custom' && config.customReviewerPrompt.trim() !== '',
+      instructionsApplied: state.reviewInstructionsApplied,
+      customPromptApplied: state.reviewCustomPromptApplied,
     }
     // The bounded episode evidence is retained for a later Explain call only.
     // It is never exposed by the notes route, the history route, or diagnostics.
@@ -2397,6 +2434,9 @@ export function createEngine(options: EngineOptions) {
       lastNote: null,
       // The gate mode captured when the current review started.
       reviewMode: globalMode(),
+      // The prompt-time provenance flags for the current review.
+      reviewInstructionsApplied: false,
+      reviewCustomPromptApplied: false,
       // The exact conversation excerpt the current review sent, retained to
       // ground a quoted basis and a source path and cleared when the review
       // settles. The evidence capsule is never part of this value.
@@ -2497,11 +2537,15 @@ export function createEngine(options: EngineOptions) {
     // so neither may ground a value.
     state.reviewExcerpt = groundingContextText(contextParts)
     const mode = effectiveModeFor(sessionId)
+    const additionalInstructions = config.additionalInstructions
+    const customReviewerPrompt = config.customReviewerPrompt
     state.reviewMode = mode
+    state.reviewInstructionsApplied = additionalInstructions.trim() !== ''
+    state.reviewCustomPromptApplied = mode === 'custom' && customReviewerPrompt.trim() !== ''
     const system = buildReviewerSystemPrompt(visibleMessages(state.messages), {
       mode,
-      additionalInstructions: config.additionalInstructions,
-      customReviewerPrompt: config.customReviewerPrompt,
+      additionalInstructions,
+      customReviewerPrompt,
       hostLanguage: hostLanguageOf(),
     })
     // Capture the runtime before the async route work: a concurrent forget or
@@ -2577,6 +2621,8 @@ export function createEngine(options: EngineOptions) {
       } finally {
         state.inFlight = false
         state.reviewExcerpt = ''
+        state.reviewInstructionsApplied = false
+        state.reviewCustomPromptApplied = false
       }
     })()
 
@@ -3821,12 +3867,14 @@ export function createConfigHandlers(engine: Engine, options: ConfigHandlerOptio
   }
 
   async function responsePayload() {
-    const payload: { ok: boolean; writable: boolean; config: ConfigView; catalog: { providers: ProviderCatalogEntry[] }; update?: unknown } = {
+    const payload: { ok: boolean; writable: boolean; config: ConfigView; catalog: { providers: ProviderCatalogEntry[] }; update?: unknown; revision?: number } = {
       ok: true,
       writable,
       config: configView(engine.config()),
       catalog: await buildProviderCatalog(getLlm()),
     }
+    const revision = readSettingsRevision(settings, rowId)
+    if (revision !== undefined) payload.revision = revision
     if (typeof updateStatus === 'function') {
       try {
         payload.update = updateStatus()
@@ -3870,6 +3918,37 @@ export function createConfigHandlers(engine: Engine, options: ConfigHandlerOptio
     if (!isPlainObject(raw)) {
       return { ok: false, error: 'invalid-body' }
     }
+    const expectedRevision = raw.expectedRevision
+    if (expectedRevision !== undefined &&
+      !(typeof expectedRevision === 'number' && Number.isInteger(expectedRevision) && expectedRevision >= 0)) {
+      return { ok: false, error: 'invalid-config' }
+    }
+    if (Object.prototype.hasOwnProperty.call(raw, 'patch')) {
+      for (const key of Object.keys(raw)) {
+        if (key !== 'patch' && key !== 'expectedRevision') return { ok: false, error: 'invalid-config' }
+      }
+      const patch = raw.patch
+      if (!isPlainObject(patch)) return { ok: false, error: 'invalid-config' }
+      const keys = Object.keys(patch)
+      if (keys.length === 0) return { ok: false, error: 'invalid-config' }
+      for (const key of keys) {
+        if (key !== 'additionalInstructions' && key !== 'criticalOnly') return { ok: false, error: 'invalid-config' }
+      }
+      if (!boundedTextValid(patch.additionalInstructions, MAX_ADDITIONAL_INSTRUCTIONS_CHARS)) {
+        return { ok: false, error: 'invalid-config' }
+      }
+      if (patch.criticalOnly !== undefined && typeof patch.criticalOnly !== 'boolean') {
+        return { ok: false, error: 'invalid-config' }
+      }
+      let fields
+      try {
+        fields = readConfigFields(patch, [])
+      } catch (error) {
+        return { ok: false, error: 'invalid-config' }
+      }
+      if (Object.keys(fields).length === 0) return { ok: false, error: 'invalid-config' }
+      return { ok: true, kind: 'patch', fields, ...(expectedRevision !== undefined ? { expectedRevision } : {}) }
+    }
     const mode = raw.mode
     if (mode !== 'automatic' && mode !== 'pinned') return { ok: false, error: 'invalid-config' }
     if (!numericFieldsValid(raw)) return { ok: false, error: 'invalid-config' }
@@ -3904,7 +3983,7 @@ export function createConfigHandlers(engine: Engine, options: ConfigHandlerOptio
     // patch. An explicit blank half is the documented disable switch, not an
     // automatic route, so a blank key is never written here.
     if (mode === 'automatic') {
-      return { ok: true, mode, fields }
+      return { ok: true, kind: 'full', mode, fields, ...(expectedRevision !== undefined ? { expectedRevision } : {}) }
     }
     const provider = readRouteField(raw.provider)
     const model = readRouteField(raw.model)
@@ -3916,7 +3995,7 @@ export function createConfigHandlers(engine: Engine, options: ConfigHandlerOptio
     if (settings === undefined || typeof settings.update !== 'function') {
       return { ok: false, error: 'read-only' }
     }
-    return { ok: true, mode, provider, model, fields }
+    return { ok: true, kind: 'full', mode, provider, model, fields, ...(expectedRevision !== undefined ? { expectedRevision } : {}) }
   }
 
   function config(request: Request): Promise<Response> {
@@ -3948,18 +4027,39 @@ export function createConfigHandlers(engine: Engine, options: ConfigHandlerOptio
       // merges the two route keys and can use update.
       let patch: Record<string, unknown>
       try {
-        const write = async (): Promise<Record<string, unknown>> => {
-          const preserved = readPreservedFields(preserveFields)
-          const composed = validation.mode === 'automatic'
-            ? { ...preserved, ...validation.fields }
-            : { ...preserved, provider: validation.provider, model: validation.model, ...validation.fields }
-          if (validation.mode === 'automatic') await settings.replace(rowId, composed)
-          else await settings.update(rowId, composed)
-          return composed
-        }
+        const write = validation.kind === 'patch'
+          ? async (): Promise<Record<string, unknown>> => {
+            if (validation.expectedRevision === undefined) await settings.update(rowId, validation.fields)
+            else await settings.update(rowId, validation.fields, validation.expectedRevision)
+            return validation.fields
+          }
+          : async (): Promise<Record<string, unknown>> => {
+            const preserved = readPreservedFields(preserveFields)
+            const composed = validation.mode === 'automatic'
+              ? { ...preserved, ...validation.fields }
+              : { ...preserved, provider: validation.provider, model: validation.model, ...validation.fields }
+            if (validation.mode === 'automatic') {
+              if (validation.expectedRevision === undefined) await settings.replace(rowId, composed)
+              else await settings.replace(rowId, composed, validation.expectedRevision)
+            } else {
+              if (validation.expectedRevision === undefined) await settings.update(rowId, composed)
+              else await settings.update(rowId, composed, validation.expectedRevision)
+            }
+            return composed
+          }
         patch = typeof serializedWrite === 'function' ? await serializedWrite(write) : await write()
       } catch (error) {
-        return jsonResponse(409, { ok: false, error: 'read-only' })
+        return jsonResponse(409, { ok: false, error: isSettingsConflict(error) ? 'stale-config' : 'read-only' })
+      }
+      if (validation.kind === 'patch') {
+        const live: Record<string, unknown> = { ...engine.config(), ...patch }
+        // The snapshot spells an automatic route as two empty strings, but an
+        // explicit empty half is the disable switch. Drop those placeholders so
+        // a targeted patch keeps an automatic or one-sided route enabled.
+        if (live.provider === '') delete live.provider
+        if (live.model === '') delete live.model
+        engine.updateConfig(live)
+        return jsonResponse(200, await responsePayload())
       }
       engine.updateConfig(patch)
       if (typeof patch.localMetrics === 'string') {

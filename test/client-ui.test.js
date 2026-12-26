@@ -10,6 +10,7 @@ const CARD_SLOT = 'plugins.bundle.config'
 const CARD_KEY = 'dsh-double-take'
 const ACTION_SLOT = 'conversation.session.header.actions'
 const CARD_SLOT_DOCK = 'conversation.input.dock'
+const CONFIG_CHANGED_EVENT = 'dsh-double-take:config-changed'
 
 // --- Deterministic React-hook runtime -----------------------------------------
 // Enough to mount the settings card and the header action, flush effects, drive
@@ -258,6 +259,10 @@ async function loadBundle(options = {}) {
     removeEventListener(type, listener) {
       if (windowListeners[type]) windowListeners[type].delete(listener)
     },
+    dispatchEvent(event) {
+      for (const listener of [...(windowListeners[event.type] || [])]) listener(event)
+      return true
+    },
   }
   const documentMock = {
     visibilityState: 'visible',
@@ -284,9 +289,15 @@ async function loadBundle(options = {}) {
   }
 
   const intervals = []
+  class Event {
+    constructor(type) {
+      this.type = type
+    }
+  }
   const sandbox = {
     window: windowMock,
     document: documentMock,
+    Event,
     fetch: fetchMock,
     setInterval: options.allowIntervals === true ? (fn) => { intervals.push(fn); return intervals.length } : () => {
       throw new Error('the settings and session surfaces must not poll')
@@ -360,6 +371,7 @@ async function loadBundle(options = {}) {
     intervals,
     seen,
     module: mod,
+    window: windowMock,
     cardComponent,
     actionComponent,
     dockComponent,
@@ -371,6 +383,9 @@ async function loadBundle(options = {}) {
     fireFocus() {
       // Snapshot: a refresh may subscribe a new listener while we iterate.
       for (const listener of [...windowListeners.focus]) listener()
+    },
+    fireConfigChanged() {
+      windowMock.dispatchEvent(new Event(CONFIG_CHANGED_EVENT))
     },
     fireConnectionReset() {
       for (const entry of [...resets]) entry.listener()
@@ -522,6 +537,158 @@ test('Save posts automatic mode without a provider or model', async () => {
   assert.equal('provider' in payload, false)
   assert.equal('model' in payload, false)
   assert.equal(payload.minDeltaChars, 1200)
+  view.unmount()
+})
+
+test('a stale Save keeps edits, offers explicit Reload, and does not fetch a fresh revision by itself', async () => {
+  const initial = {
+    mode: 'automatic',
+    reviewerMode: 'balanced',
+    additionalInstructions: 'Original instruction.',
+    customReviewerPrompt: '',
+    minDeltaChars: 1200,
+    cooldownTurns: 3,
+    maxContextMessages: 12,
+    maxTokens: 768,
+    maxReviewerCallsPerHour: 8,
+    criticalOnly: false,
+  }
+  const state = { config: { ...initial }, revision: 3, gets: 0, posts: [] }
+  const backend = async (url, init = {}) => {
+    if (url === 'api/dsh-double-take/config' && init.method === 'POST') {
+      const posted = JSON.parse(init.body)
+      state.posts.push(posted)
+      if (posted.expectedRevision !== state.revision) {
+        return { status: 409, body: { ok: false, error: 'stale-config' } }
+      }
+      const { expectedRevision: _expected, ...fields } = posted
+      state.config = { ...state.config, ...fields }
+      state.revision += 1
+      return { status: 200, body: { ok: true, config: { ...state.config }, catalog: { providers: [] }, revision: state.revision } }
+    }
+    if (url === 'api/dsh-double-take/config') {
+      state.gets += 1
+      return { status: 200, body: { ok: true, writable: true, config: { ...state.config }, catalog: { providers: [] }, revision: state.revision } }
+    }
+    return { status: 200, body: { ok: true } }
+  }
+  const env = await loadBundle({ backend })
+  const view = env.runtime.mount(env.cardComponent().component, { connection: env.connection })
+  await flushAsync()
+  assert.equal(state.gets, 1)
+  assert.equal(findByAria(view.output, 'Additional reviewer instructions').props.value, 'Original instruction.')
+  findByAria(view.output, 'Additional reviewer instructions').props.onChange({ target: { value: 'My edited instruction.' } })
+  assert.equal(findByAria(view.output, 'Additional reviewer instructions').props.value, 'My edited instruction.')
+  state.config = { ...state.config, additionalInstructions: 'Concurrent rule.' }
+  state.revision = 4
+  buttonByText(view.output, 'Save').props.onClick()
+  await flushAsync()
+  assert.equal(state.posts.length, 1, 'Save posts once')
+  assert.deepEqual(state.posts[0], { ...initial, additionalInstructions: 'My edited instruction.', expectedRevision: 3 })
+  assert.match(textOf(view.output), /Save failed: stale-config/)
+  assert.match(textOf(view.output), /Settings changed elsewhere/)
+  assert.match(textOf(view.output), /Reload is required/)
+  assert.match(textOf(view.output), /edits stay/i)
+  assert.equal(findByAria(view.output, 'Additional reviewer instructions').props.value, 'My edited instruction.', 'Save keeps the edited input after a stale conflict')
+  assert.equal(state.gets, 1, 'Save does not fetch a fresh revision before posting')
+  assert.equal(buttonByText(view.output, 'Save').props.disabled, false, 'a stale conflict does not leave Save stuck')
+  const staleSave = buttonByText(view.output, 'Save')
+  staleSave.props.onClick()
+  await flushAsync()
+  assert.equal(state.posts.length, 2, 'a manual Save still sends the captured revision')
+  assert.equal(state.posts[1].expectedRevision, 3)
+  assert.equal(state.gets, 1)
+  assert.equal(findByAria(view.output, 'Additional reviewer instructions').props.value, 'My edited instruction.')
+  assert.match(textOf(view.output), /Save failed: stale-config/)
+  const reload = buttonByText(view.output, 'Reload')
+  assert.ok(reload, 'the stale message surfaces an explicit Reload action')
+  assert.notEqual(reload.props.disabled, true, 'Reload is enabled')
+  env.fireFocus()
+  await flushAsync()
+  assert.equal(state.gets, 1, 'focus does not fetch while stale recovery is pending')
+  assert.equal(findByAria(view.output, 'Additional reviewer instructions').props.value, 'My edited instruction.', 'focus keeps the edits until explicit Reload')
+  buttonByText(view.output, 'Reload').props.onClick()
+  await flushAsync()
+  assert.equal(state.gets, 2, 'Reload fetches the current config and revision')
+  assert.equal(findByAria(view.output, 'Additional reviewer instructions').props.value, 'Concurrent rule.')
+  assert.doesNotMatch(textOf(view.output), /Save failed: stale-config/)
+  assert.doesNotMatch(textOf(view.output), /Settings changed elsewhere/)
+  assert.equal(buttonByText(view.output, 'Reload'), null, 'the recovery action disappears after reload')
+  findByAria(view.output, 'Additional reviewer instructions').props.onChange({ target: { value: 'Second edit.' } })
+  buttonByText(view.output, 'Save').props.onClick()
+  await flushAsync()
+  assert.equal(state.posts.length, 3)
+  assert.equal(state.posts[2].expectedRevision, 4)
+  assert.equal(state.posts[2].additionalInstructions, 'Second edit.')
+  assert.match(textOf(view.output), /Saved/)
+  assert.equal(state.revision, 5)
+  assert.equal(state.config.additionalInstructions, 'Second edit.')
+  assert.equal(state.gets, 2, 'a successful Save refreshes the revision from its response without another GET')
+  findByAria(view.output, 'Additional reviewer instructions').props.onChange({ target: { value: 'Third edit.' } })
+  buttonByText(view.output, 'Save').props.onClick()
+  await flushAsync()
+  assert.equal(state.posts.length, 4)
+  assert.equal(state.posts[3].expectedRevision, 5, 'the next Save uses the revision from the successful response')
+  assert.equal(state.posts[3].additionalInstructions, 'Third edit.')
+  assert.equal(state.gets, 2)
+  view.unmount()
+})
+
+test('stale Save shows Reload; clicking it fetches a fresh revision and the next Save succeeds', async () => {
+  const config = {
+    mode: 'automatic',
+    reviewerMode: 'balanced',
+    additionalInstructions: 'Server value.',
+    customReviewerPrompt: '',
+    minDeltaChars: 1200,
+    cooldownTurns: 3,
+    maxContextMessages: 12,
+    maxTokens: 768,
+    maxReviewerCallsPerHour: 8,
+    criticalOnly: false,
+  }
+  let revision = 7
+  let gets = 0
+  const posts = []
+  const backend = async (url, init = {}) => {
+    if (url === 'api/dsh-double-take/config' && init.method === 'POST') {
+      const posted = JSON.parse(init.body)
+      posts.push(posted)
+      if (posted.expectedRevision !== revision) {
+        return { status: 409, body: { ok: false, error: 'stale-config' } }
+      }
+      revision += 1
+      return { status: 200, body: { ok: true, config: { ...config, ...posted }, catalog: { providers: [] }, revision } }
+    }
+    if (url === 'api/dsh-double-take/config') {
+      gets += 1
+      return { status: 200, body: { ok: true, writable: true, config: { ...config }, catalog: { providers: [] }, revision } }
+    }
+    return { status: 200, body: { ok: true } }
+  }
+  const env = await loadBundle({ backend })
+  const view = env.runtime.mount(env.cardComponent().component, { connection: env.connection })
+  await flushAsync()
+  findByAria(view.output, 'Additional reviewer instructions').props.onChange({ target: { value: 'Local edit.' } })
+  config.additionalInstructions = 'Server value.'
+  revision = 8
+  buttonByText(view.output, 'Save').props.onClick()
+  await flushAsync()
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].expectedRevision, 7)
+  assert.match(textOf(view.output), /Save failed: stale-config/)
+  const reload = buttonByText(view.output, 'Reload')
+  assert.ok(reload, 'the stale error surfaces Reload')
+  assert.notEqual(reload.props.disabled, true, 'Reload is enabled')
+  reload.props.onClick()
+  await flushAsync()
+  assert.equal(gets, 2, 'Reload fetches the current config once')
+  assert.equal(findByAria(view.output, 'Additional reviewer instructions').props.value, 'Server value.', 'Reload repopulates the form from the fresh config')
+  buttonByText(view.output, 'Save').props.onClick()
+  await flushAsync()
+  assert.equal(posts.length, 2)
+  assert.equal(posts[1].expectedRevision, 8, 'the Save after Reload submits the fresh revision')
+  assert.match(textOf(view.output), /Saved/)
   view.unmount()
 })
 
@@ -3001,9 +3168,110 @@ test('the Add action is disabled and shows the 2000-character limit when the sen
   view.unmount()
 })
 
+test('Add becomes enabled when settings shrink instructions while the dock stays mounted', async () => {
+  let instructions = 'x'.repeat(2000)
+  let revision = 4
+  const posts = []
+  const backend = async (url, init = {}) => {
+    if (url.startsWith('api/dsh-double-take/notes')) {
+      return { status: 200, body: { ok: true, notes: [], historyCount: 0, ruleProposal: { reasonId: 'too_verbose', sentence: RULE_SENTENCE } } }
+    }
+    if (url === 'api/dsh-double-take/config' && init.method === 'POST') {
+      const posted = JSON.parse(init.body)
+      posts.push(posted)
+      if (posted.expectedRevision !== revision) return { status: 409, body: { ok: false, error: 'stale-config' } }
+      revision += 1
+      return { status: 200, body: { ok: true, config: { additionalInstructions: posted.patch.additionalInstructions }, revision } }
+    }
+    if (url === 'api/dsh-double-take/config') {
+      return { status: 200, body: { ok: true, writable: true, config: { additionalInstructions: instructions }, revision } }
+    }
+    return { status: 200, body: { ok: true } }
+  }
+  const env = await loadBundle({ backend, allowIntervals: true })
+  const view = env.runtime.mount(env.dockComponent().component, { sessionId: 's-rule' })
+  await flushAsync(5)
+  assert.equal(buttonByText(view.output, 'Add to instructions').props.disabled, true, 'the full field starts over limit')
+  assert.ok(textOf(view.output).includes('2000-character instruction limit'), 'the card explains the initial over-limit state')
+
+  instructions = 'Short enough.'
+  env.fireConfigChanged()
+  await flushAsync(5)
+  assert.equal(buttonByText(view.output, 'Add to instructions').props.disabled, false, 'the event recheck enables Add after a shrink')
+  assert.equal(textOf(view.output).includes('2000-character instruction limit'), false, 'the over-limit warning clears after a shrink')
+
+  instructions = 'Fresh shorter base.'
+  buttonByText(view.output, 'Add to instructions').props.onClick()
+  await flushAsync(5)
+  assert.equal(posts.length, 1, 'Add posts one narrow patch')
+  assert.deepEqual(posts[0], {
+    patch: { additionalInstructions: 'Fresh shorter base. ' + RULE_SENTENCE },
+    expectedRevision: 4,
+  }, 'Add re-reads the fresh shorter instructions before posting')
+
+  view.unmount()
+  const callsBeforeEvent = env.calls.length
+  env.fireConfigChanged()
+  await flushAsync()
+  assert.equal(env.calls.length, callsBeforeEvent, 'unmount removes the config-changed listener')
+})
+
+test('Add becomes disabled when settings grow instructions while the dock stays mounted', async () => {
+  let instructions = 'Short enough.'
+  const backend = async (url) => {
+    if (url.startsWith('api/dsh-double-take/notes')) {
+      return { status: 200, body: { ok: true, notes: [], historyCount: 0, ruleProposal: { reasonId: 'too_verbose', sentence: RULE_SENTENCE } } }
+    }
+    if (url === 'api/dsh-double-take/config') {
+      return { status: 200, body: { ok: true, writable: true, config: { additionalInstructions: instructions } } }
+    }
+    return { status: 200, body: { ok: true } }
+  }
+  const env = await loadBundle({ backend, allowIntervals: true })
+  const view = env.runtime.mount(env.dockComponent().component, { sessionId: 's-rule' })
+  await flushAsync(5)
+  assert.equal(buttonByText(view.output, 'Add to instructions').props.disabled, false, 'a short field leaves Add enabled')
+  assert.equal(textOf(view.output).includes('2000-character instruction limit'), false, 'no warning while the field is short')
+
+  instructions = 'x'.repeat(2000)
+  env.fireConfigChanged()
+  await flushAsync(5)
+  assert.equal(buttonByText(view.output, 'Add to instructions').props.disabled, true, 'the event recheck disables Add after growth')
+  assert.ok(textOf(view.output).includes('2000-character instruction limit'), 'the over-limit warning returns after growth')
+  view.unmount()
+})
+
+test('a settings Save announces config changed only after the save succeeds', async () => {
+  let attempts = 0
+  const backend = async (url, init = {}) => {
+    if (url === 'api/dsh-double-take/config' && init.method === 'POST') {
+      attempts += 1
+      if (attempts === 1) return { status: 409, body: { ok: false, error: 'stale-config' } }
+      return { status: 200, body: { ok: true, config: { ...CONFIG.config, additionalInstructions: 'Short.' } } }
+    }
+    if (url === 'api/dsh-double-take/config') {
+      return { status: 200, body: { ok: true, writable: true, config: { ...CONFIG.config, additionalInstructions: 'x'.repeat(2000) } } }
+    }
+    return { status: 200, body: { ok: true } }
+  }
+  const env = await loadBundle({ backend })
+  const view = env.runtime.mount(env.cardComponent().component, { connection: env.connection })
+  await flushAsync()
+  let events = 0
+  env.window.addEventListener(CONFIG_CHANGED_EVENT, () => { events += 1 })
+  findByAria(view.output, 'Additional reviewer instructions').props.onChange({ target: { value: 'Short.' } })
+  buttonByText(view.output, 'Save').props.onClick()
+  await flushAsync()
+  assert.equal(events, 0, 'a failed save does not announce config changed')
+  buttonByText(view.output, 'Save').props.onClick()
+  await flushAsync()
+  assert.equal(events, 1, 'a successful save announces config changed once')
+  view.unmount()
+})
+
 // --- Critical-only filter ---------------------------------------------------
 
-test('the critical-only toggle hides non-critical cards, shows the honest hidden count, and writes through the full-config round-trip', async () => {
+test('the critical-only toggle hides non-critical cards, shows the honest hidden count, and writes through targeted patches', async () => {
   const config = {
     mode: 'pinned',
     provider: 'alpha',
@@ -3018,7 +3286,8 @@ test('the critical-only toggle hides non-critical cards, shows the honest hidden
     maxReviewerCallsPerHour: 5,
     criticalOnly: false,
   }
-  const expectedPayload = (criticalOnly) => ({ ...config, criticalOnly })
+  const expectedPatch = (criticalOnly, revision) => ({ patch: { criticalOnly }, expectedRevision: revision })
+  const expectedFullPayload = (criticalOnly, revision) => ({ ...config, criticalOnly, expectedRevision: revision })
   const unresolved = [
     { id: 'n-critical', note: 'Critical finding.', importance: 'critical', createdAt: 1 },
     { id: 'n-high-1', note: 'High finding one.', importance: 'high', createdAt: 2 },
@@ -3029,6 +3298,7 @@ test('the critical-only toggle hides non-critical cards, shows the honest hidden
   // fewer notes than noteCount. A resolved note remains in historyCount 4, but
   // noteCount 3 is the unresolved total that drives the hidden indicator.
   let stored = { ...config }
+  let revision = 5
   const backend = async (url, init = {}) => {
     if (url.startsWith('api/dsh-double-take/notes')) {
       const notes = stored.criticalOnly
@@ -3039,11 +3309,18 @@ test('the critical-only toggle hides non-critical cards, shows the honest hidden
     if (url === 'api/dsh-double-take/config' && init.method === 'POST') {
       const posted = JSON.parse(init.body)
       configPosts.push(posted)
-      stored = { ...stored, ...posted }
-      return { status: 200, body: { ok: true, config: stored, catalog: { providers: [{ id: 'alpha', models: ['a-model'] }] } } }
+      if (posted.expectedRevision !== revision) return { status: 409, body: { ok: false, error: 'stale-config' } }
+      if (posted.patch !== undefined) {
+        stored = { ...stored, ...posted.patch }
+      } else {
+        const { expectedRevision: _expected, ...section } = posted
+        stored = { ...stored, ...section }
+      }
+      revision += 1
+      return { status: 200, body: { ok: true, config: stored, catalog: { providers: [{ id: 'alpha', models: ['a-model'] }] }, revision } }
     }
     if (url === 'api/dsh-double-take/config') {
-      return { status: 200, body: { ok: true, writable: true, config: stored, catalog: { providers: [{ id: 'alpha', models: ['a-model'] }] } } }
+      return { status: 200, body: { ok: true, writable: true, config: stored, catalog: { providers: [{ id: 'alpha', models: ['a-model'] }] }, revision } }
     }
     return { status: 200, body: { ok: true } }
   }
@@ -3057,7 +3334,7 @@ test('the critical-only toggle hides non-critical cards, shows the honest hidden
 
   findByAria(view.output, 'Critical only').props.onClick()
   await flushAsync()
-  assert.deepEqual(configPosts, [expectedPayload(true)], 'the dock toggle posts every volatile field with criticalOnly on')
+  assert.deepEqual(configPosts, [expectedPatch(true, 5)], 'the dock toggle posts only criticalOnly')
   let cards = findAll(view.output, 'section')
   assert.equal(cards.length, 1, 'only the critical card remains')
   assert.ok(textOf(cards[0]).includes('Critical finding.'))
@@ -3076,7 +3353,7 @@ test('the critical-only toggle hides non-critical cards, shows the honest hidden
   assert.ok(showAll, 'the hidden indicator offers a way to turn the filter off')
   showAll.props.onClick()
   await flushAsync()
-  assert.deepEqual(configPosts, [expectedPayload(true), expectedPayload(false)], 'turning the filter off posts every volatile field with criticalOnly off')
+  assert.deepEqual(configPosts, [expectedPatch(true, 5), expectedPatch(false, 6)], 'turning the filter off posts only criticalOnly')
   assert.equal(textOf(view.output).includes('non-critical notes hidden'), false, 'the indicator disappears with the filter')
   env.runIntervals()
   await flushAsync()
@@ -3098,7 +3375,7 @@ test('the critical-only toggle hides non-critical cards, shows the honest hidden
   env.runIntervals()
   await flushAsync()
   assert.equal(findAll(view.output, 'section').length, 3, 'the dock toggle shows every card again on the next poll')
-  assert.deepEqual(configPosts.slice(2), [expectedPayload(true), expectedPayload(false)])
+  assert.deepEqual(configPosts.slice(2), [expectedPatch(true, 7), expectedPatch(false, 8)])
   assert.ok(findByAria(view.output, 'Critical only'), 'the dock toggle stays available with the full list')
   view.unmount()
 
@@ -3111,7 +3388,7 @@ test('the critical-only toggle hides non-critical cards, shows the honest hidden
   checkbox.props.onChange({ target: { checked: true } })
   buttonByText(settings.output, 'Save').props.onClick()
   await flushAsync()
-  assert.deepEqual(configPosts[configPosts.length - 1], expectedPayload(true), 'the settings checkbox posts the same full config')
+  assert.deepEqual(configPosts[configPosts.length - 1], expectedFullPayload(true, 9), 'the settings checkbox posts the full config with its captured revision')
   settings.unmount()
 
   const reloaded = env.runtime.mount(env.cardComponent().component, { connection: env.connection })
@@ -3295,7 +3572,10 @@ test('critical-only filters before digest grouping and restoring the filter regr
       return { status: 200, body: { ok: true, notes, noteCount: notes.length, historyCount: 0, criticalOnly: stored.criticalOnly } }
     }
     if (url === 'api/dsh-double-take/config' && init.method === 'POST') {
-      stored = { ...stored, ...JSON.parse(init.body) }
+      const posted = JSON.parse(init.body)
+      const fields = { ...(posted.patch || posted) }
+      delete fields.expectedRevision
+      stored = { ...stored, ...fields }
       return { status: 200, body: { ok: true, config: stored, catalog: { providers: [{ id: 'alpha', models: ['a-model'] }] } } }
     }
     if (url === 'api/dsh-double-take/config') {

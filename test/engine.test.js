@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DEFAULT_CONFIG, LIMITS, createEngine, groundVerdict, normalizeConfig, parseVerdict } from '../lib/core.js'
+import { seenHash } from '../lib/feedback.js'
 
 const CONFIGURED = normalizeConfig({ provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1 }).config
 
@@ -1905,6 +1906,65 @@ test('an exact seen repeat is dropped after restart but a reworded merely-seen n
   assert.equal(third.notes('s3').length, 1)
 })
 
+test('non-English notes dedupe after restart and old collapsed hashes do not suppress them', async () => {
+  const firstChinese = '缓存命中率只有 1 个'
+  const secondChinese = '第二个参数从 1 开始'
+  const first = createEngine({
+    config: CONFIGURED,
+    getLlm: () => fakeLlm([JSON.stringify({ note: firstChinese, importance: 'high' })]),
+    now: () => 1700000000000,
+  })
+  const firstOutcome = await observeAndSettle(first, sessionWith('zh1', [{ turn: 1, answer: 'work' }]))
+  assert.equal(firstOutcome.status, 'noted')
+  const blob = first.durableTopicMemory()
+
+  const restartedLlm = fakeLlm([
+    JSON.stringify({ note: secondChinese, importance: 'high' }),
+    JSON.stringify({ note: firstChinese, importance: 'high' }),
+  ])
+  const restarted = createEngine({
+    config: CONFIGURED,
+    getLlm: () => restartedLlm,
+    now: () => 1700000000000,
+    topicMemory: blob,
+  })
+  const secondOutcome = await observeAndSettle(restarted, sessionWith('zh2', [{ turn: 1, answer: 'work' }]))
+  assert.equal(secondOutcome.status, 'noted')
+  assert.equal(restarted.notes('zh2').length, 1)
+  const repeatOutcome = await observeAndSettle(restarted, sessionWith('zh3', [{ turn: 1, answer: 'work' }]))
+  assert.equal(repeatOutcome.status, 'duplicate')
+  assert.equal(restarted.notes('zh3').length, 0)
+
+  const seeded = JSON.stringify({
+    version: 1,
+    topics: [{ tokens: ['1'], addedAt: 1700000000000, lastMatchAt: 1700000000000, matches: 0 }],
+    seen: [
+      { h: seenHash('1'), at: 1700000000000 },
+      { h: seenHash('use https'), at: 1700000000000 },
+    ],
+  })
+  const legacyLlm = fakeLlm([
+    JSON.stringify({ note: firstChinese, importance: 'high' }),
+    JSON.stringify({ note: secondChinese, importance: 'high' }),
+    JSON.stringify({ note: 'Use HTTPS!!', importance: 'high' }),
+  ])
+  const legacy = createEngine({
+    config: CONFIGURED,
+    getLlm: () => legacyLlm,
+    now: () => 1700000000000,
+    topicMemory: seeded,
+  })
+  assert.equal((await observeAndSettle(legacy, sessionWith('zh4', [{ turn: 1, answer: 'work' }]))).status, 'noted')
+  assert.equal((await observeAndSettle(legacy, sessionWith('zh5', [{ turn: 1, answer: 'work' }]))).status, 'noted')
+  assert.equal(legacy.notes('zh4').length, 1)
+  assert.equal(legacy.notes('zh5').length, 1)
+  assert.equal((await observeAndSettle(legacy, sessionWith('zh6', [{ turn: 1, answer: 'work' }]))).status, 'duplicate')
+  assert.equal(legacy.notes('zh6').length, 0)
+  const persisted = JSON.parse(legacy.durableTopicMemory())
+  assert.ok(persisted.topics.some((topic) => topic.tokens.length === 1 && topic.tokens[0] === '1'))
+  assert.ok(persisted.seen.some((entry) => entry.h === seenHash('1')))
+})
+
 test('provenance is captured at delivery and never altered by a later config change', async () => {
   const { engine, errors } = engineWith(['{"note":"N","importance":"high","kind":"defect"}'])
   engine.updateConfig({ ...engine.config(), additionalInstructions: 'Be terse.', reviewerMode: 'strict' })
@@ -1946,4 +2006,70 @@ test('customPromptApplied is true for a custom-mode session with a nonblank save
     instructionsApplied: true,
     customPromptApplied: true,
   })
+})
+
+function deferredLlm(reply) {
+  const calls = []
+  let markSent
+  const sent = new Promise((resolve) => { markSent = resolve })
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const llm = {
+    calls,
+    resolveModelInfo: async (provider, model) => ({ provider, id: model, name: model }),
+    stream(options) {
+      calls.push(options)
+      markSent()
+      return (async function* stream() {
+        await gate
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'text-delta', index: 0, text: reply }
+      })()
+    },
+  }
+  return { llm, sent, release }
+}
+
+test('provenance uses prompt-time flags when instructions and custom prompt change during the request', async () => {
+  const reply = '{"note":"N","importance":"high","kind":"defect"}'
+  const run = async (initial, midFlight) => {
+    const deferred = deferredLlm(reply)
+    const engine = createEngine({
+      config: { ...CONFIGURED, reviewerMode: 'custom', ...initial },
+      getLlm: () => deferred.llm,
+      now: () => 1700000000000,
+    })
+    const session = sessionWith('s1', [{ turn: 1, answer: 'work' }])
+    const outcome = engine.observe(session, session.lastEvent)
+    assert.equal(outcome.status, 'reviewing')
+    await deferred.sent
+    engine.updateConfig({ ...engine.config(), ...midFlight })
+    deferred.release()
+    const result = await outcome.promise
+    assert.equal(result.status, 'noted')
+    assert.equal(deferred.llm.calls.length, 1)
+    return { system: deferred.llm.calls[0].system, provenance: engine.notes('s1')[0].provenance }
+  }
+
+  const added = await run(
+    { additionalInstructions: '', customReviewerPrompt: '' },
+    { additionalInstructions: 'Late instructions.', customReviewerPrompt: 'Late custom prompt.' },
+  )
+  assert.equal(added.system.includes('BEGIN ADDITIONAL REVIEWER INSTRUCTIONS'), false)
+  assert.equal(added.system.includes('BEGIN CUSTOM REVIEWER PROMPT'), false)
+  assert.equal(added.system.includes('Late instructions.'), false)
+  assert.equal(added.system.includes('Late custom prompt.'), false)
+
+  const removed = await run(
+    { additionalInstructions: 'Early instructions.', customReviewerPrompt: 'Early custom prompt.' },
+    { additionalInstructions: '', customReviewerPrompt: '' },
+  )
+  assert.equal(removed.system.includes('BEGIN ADDITIONAL REVIEWER INSTRUCTIONS'), true)
+  assert.equal(removed.system.includes('BEGIN CUSTOM REVIEWER PROMPT'), true)
+  assert.equal(removed.system.includes('Early instructions.'), true)
+  assert.equal(removed.system.includes('Early custom prompt.'), true)
+  assert.deepEqual([added.provenance, removed.provenance], [
+    { mode: 'custom', kind: 'defect', instructionsApplied: false, customPromptApplied: false },
+    { mode: 'custom', kind: 'defect', instructionsApplied: true, customPromptApplied: true },
+  ])
 })

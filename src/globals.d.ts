@@ -35,11 +35,22 @@ interface ModuleLoader {
   load(entry: ModuleLoaderEntry): void
 }
 
+/** The minimal event shape the in-process config-changed refresh emits. */
+interface ClientEvent {
+  readonly type: string
+}
+
+/** The event constructor available in the browser and the test sandbox. */
+declare var Event: {
+  new (type: string): ClientEvent
+}
+
 /** The browser window plus the host-injected loader. */
 interface ClientWindow {
   readonly __ModuleLoader__: ModuleLoader
-  addEventListener(type: 'focus', listener: () => void): void
-  removeEventListener(type: 'focus', listener: () => void): void
+  addEventListener(type: 'focus' | 'dsh-double-take:config-changed', listener: () => void): void
+  removeEventListener(type: 'focus' | 'dsh-double-take:config-changed', listener: () => void): void
+  dispatchEvent(event: ClientEvent): boolean
 }
 
 declare var window: ClientWindow

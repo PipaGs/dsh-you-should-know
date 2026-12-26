@@ -43,6 +43,9 @@ window.__ModuleLoader__.load({
     const EXPLAIN_URL = 'api/dsh-double-take/explain'
     const SELF_CHECK_URL = 'api/dsh-double-take/self-check'
     const METRICS_URL = 'api/dsh-double-take/metrics'
+    // A successful settings save announces this in-process event so mounted
+    // surfaces re-read the saved config without polling.
+    const CONFIG_CHANGED_EVENT = 'dsh-double-take:config-changed'
     // Matches the host's maxTrackedSessions so the page-lifetime memory cannot
     // outgrow the host table it mirrors.
     const MAX_RESOLVED_SESSIONS = 200
@@ -449,6 +452,12 @@ window.__ModuleLoader__.load({
       readonly catalog?: ProviderCatalog | null
       readonly writable?: unknown
       readonly update?: UpdateStatusView | null
+      readonly revision?: number
+    }
+
+    /** Read a validated non-negative integer revision from an untrusted payload. */
+    function configRevision(value: unknown): number | undefined {
+      return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined
     }
 
     /** Whether one untrusted value is the config read envelope. */
@@ -545,6 +554,7 @@ window.__ModuleLoader__.load({
       readonly config?: ConfigView
       readonly catalog?: ProviderCatalog
       readonly error?: unknown
+      readonly revision?: unknown
     }
 
     /** Whether one untrusted value is the config write body (arrays included). */
@@ -566,10 +576,20 @@ window.__ModuleLoader__.load({
       criticalOnly: boolean
       provider?: FieldValue
       model?: FieldValue
+      expectedRevision?: number
+    }
+
+    /** The narrow config patch one dock action sends against its fresh revision. */
+    interface ConfigPatchPayload {
+      patch: {
+        additionalInstructions?: string
+        criticalOnly?: boolean
+      }
+      expectedRevision?: number
     }
 
     /** Post the bounded config for one reviewer route. */
-    async function postConfig(payload: ConfigWritePayload): Promise<{ readonly ok: boolean; readonly body: ConfigWriteBody | null }> {
+    async function postConfig(payload: ConfigWritePayload | ConfigPatchPayload): Promise<{ readonly ok: boolean; readonly body: ConfigWriteBody | null }> {
       try {
         const response = await fetch(CONFIG_URL, {
           method: 'POST',
@@ -589,35 +609,16 @@ window.__ModuleLoader__.load({
       return existing === '' ? sentence : existing + ' ' + sentence
     }
 
-    /** The complete config write derived from a fresh read, with at most the named overrides. */
-    function configWritePayload(config: ConfigView, overrides: { readonly additionalInstructions?: string; readonly criticalOnly?: boolean } = {}): ConfigWritePayload {
-      const mode = config.mode === 'pinned' ? 'pinned' : 'automatic'
-      const payload: ConfigWritePayload = {
-        mode,
-        reviewerMode: reviewModeOption(config.reviewerMode).id,
-        additionalInstructions: overrides.additionalInstructions !== undefined
-          ? overrides.additionalInstructions
-          : typeof config.additionalInstructions === 'string' ? config.additionalInstructions : '',
-        customReviewerPrompt: typeof config.customReviewerPrompt === 'string' ? config.customReviewerPrompt : '',
-        minDeltaChars: Number(config.minDeltaChars),
-        cooldownTurns: Number(config.cooldownTurns),
-        maxContextMessages: Number(config.maxContextMessages),
-        maxTokens: Number(config.maxTokens),
-        maxReviewerCallsPerHour: typeof config.maxReviewerCallsPerHour === 'number'
-          ? config.maxReviewerCallsPerHour
-          : DEFAULT_MAX_REVIEWER_CALLS_PER_HOUR,
-        criticalOnly: overrides.criticalOnly !== undefined ? overrides.criticalOnly : config.criticalOnly === true,
-      }
-      if (mode === 'pinned') {
-        payload.provider = typeof config.provider === 'string' ? config.provider : ''
-        payload.model = typeof config.model === 'string' ? config.model : ''
-      }
-      return payload
+    /** Build a narrow config patch, attaching only a validated expected revision. */
+    function configPatchPayload(patch: ConfigPatchPayload['patch'], revision: unknown): ConfigPatchPayload {
+      const expectedRevision = configRevision(revision)
+      return expectedRevision === undefined ? { patch } : { patch, expectedRevision }
     }
 
-    /** The complete config write for one rule Add, derived from a fresh read. */
-    function ruleConfigPayload(config: ConfigView, additionalInstructions: string): ConfigWritePayload {
-      return configWritePayload(config, { additionalInstructions })
+    /** Announce one successful settings save to mounted surfaces in this page. */
+    function announceConfigChanged(): void {
+      if (typeof window === 'undefined' || typeof Event !== 'function' || typeof window.dispatchEvent !== 'function') return
+      window.dispatchEvent(new Event(CONFIG_CHANGED_EVENT))
     }
 
     /** The self-check route envelope; every reported member is guarded by its reader. */
@@ -1610,9 +1611,12 @@ window.__ModuleLoader__.load({
         const owner = sessionId
         const key = ruleProposalId + '\n' + ruleProposalSentence
         let cancelled = false
+        let checkSequence = 0
         const check = async () => {
+          const sequence = checkSequence + 1
+          checkSequence = sequence
           const payload = await fetchConfig()
-          if (cancelled || payload === null) return
+          if (cancelled || sequence !== checkSequence || payload === null) return
           setRuleView((current) => {
             if (current.sessionId !== owner || current.proposal === null || ruleKey(current.proposal) !== key) return current
             const existing = typeof payload.config.additionalInstructions === 'string' ? payload.config.additionalInstructions : ''
@@ -1622,7 +1626,16 @@ window.__ModuleLoader__.load({
           })
         }
         check()
-        return () => { cancelled = true }
+        const onConfigChanged = () => { check() }
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener(CONFIG_CHANGED_EVENT, onConfigChanged)
+        }
+        return () => {
+          cancelled = true
+          if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+            window.removeEventListener(CONFIG_CHANGED_EVENT, onConfigChanged)
+          }
+        }
       }, [sessionId, ruleProposalId, ruleProposalSentence])
 
       // History is read only while its panel is open: opening it fetches once,
@@ -1748,7 +1761,7 @@ window.__ModuleLoader__.load({
         })
       }
 
-      /** Add the pending rule sentence through one fresh, complete config write. */
+      /** Add the pending rule sentence through a fresh, targeted config patch. */
       async function addRuleProposal() {
         const owner = sessionId
         const current = activeRuleView
@@ -1758,25 +1771,29 @@ window.__ModuleLoader__.load({
         const key = ruleKey(proposal)
         const owns = (state: DockRuleView) => state.sessionId === owner && state.proposal !== null && ruleKey(state.proposal) === key
         setRuleView((state) => (owns(state) ? { ...state, busy: true, error: '' } : state))
-        const payload = await fetchConfig()
-        if (payload === null) {
-          setRuleView((state) => (owns(state) ? { ...state, busy: false, error: 'Could not read the current instructions.' } : state))
-          return
+        let error = 'request-failed'
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const payload = await fetchConfig()
+          if (payload === null) {
+            setRuleView((state) => (owns(state) ? { ...state, busy: false, error: 'Could not read the current instructions.' } : state))
+            return
+          }
+          const existing = typeof payload.config.additionalInstructions === 'string' ? payload.config.additionalInstructions : ''
+          const instructions = appendRuleSentence(existing, proposal.sentence)
+          if (instructions.length > MAX_ADDITIONAL_INSTRUCTIONS_CHARS) {
+            setRuleView((state) => (owns(state) ? { ...state, busy: false, checked: true, overLimit: true } : state))
+            return
+          }
+          const result = await postConfig(configPatchPayload({ additionalInstructions: instructions }, payload.revision))
+          if (result.ok && result.body !== null && result.body.ok === true) {
+            setRuleView((state) => (owns(state)
+              ? { ...state, proposal: null, busy: false, checked: false, overLimit: false, error: '', suppressedKey: key }
+              : state))
+            return
+          }
+          error = result.body !== null && typeof result.body.error === 'string' ? result.body.error : 'request-failed'
+          if (error !== 'stale-config') break
         }
-        const existing = typeof payload.config.additionalInstructions === 'string' ? payload.config.additionalInstructions : ''
-        const instructions = appendRuleSentence(existing, proposal.sentence)
-        if (instructions.length > MAX_ADDITIONAL_INSTRUCTIONS_CHARS) {
-          setRuleView((state) => (owns(state) ? { ...state, busy: false, checked: true, overLimit: true } : state))
-          return
-        }
-        const result = await postConfig(ruleConfigPayload(payload.config, instructions))
-        if (result.ok && result.body !== null && result.body.ok === true) {
-          setRuleView((state) => (owns(state)
-            ? { ...state, proposal: null, busy: false, checked: false, overLimit: false, error: '', suppressedKey: key }
-            : state))
-          return
-        }
-        const error = result.body !== null && typeof result.body.error === 'string' ? result.body.error : 'request-failed'
         setRuleView((state) => (owns(state) ? { ...state, busy: false, error: 'Add failed: ' + error } : state))
       }
 
@@ -1800,26 +1817,30 @@ window.__ModuleLoader__.load({
         setRuleView((state) => (owns(state) ? { ...state, busy: false, error: 'Decline failed: ' + error } : state))
       }
 
-      /** Flip critical-only through the complete config write so no volatile field is lost. */
+      /** Flip critical-only through a narrow patch so concurrent instructions survive. */
       async function toggleCriticalOnly() {
         if (criticalBusy) return
         const owner = sessionId
         const next = !criticalOnly
         setCriticalBusy(true)
         setCriticalError('')
-        const payload = await fetchConfig()
-        if (payload === null) {
-          setCriticalBusy(false)
-          setCriticalError('Could not read the current config.')
-          return
+        let error = 'request-failed'
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const payload = await fetchConfig()
+          if (payload === null) {
+            setCriticalBusy(false)
+            setCriticalError('Could not read the current config.')
+            return
+          }
+          const result = await postConfig(configPatchPayload({ criticalOnly: next }, payload.revision))
+          if (result.ok && result.body !== null && result.body.ok === true) {
+            setView((current) => (current.sessionId === owner ? { ...current, criticalOnly: next } : current))
+            setCriticalBusy(false)
+            return
+          }
+          error = result.body !== null && typeof result.body.error === 'string' ? result.body.error : 'request-failed'
+          if (error !== 'stale-config') break
         }
-        const result = await postConfig(configWritePayload(payload.config, { criticalOnly: next }))
-        if (result.ok && result.body !== null && result.body.ok === true) {
-          setView((current) => (current.sessionId === owner ? { ...current, criticalOnly: next } : current))
-          setCriticalBusy(false)
-          return
-        }
-        const error = result.body !== null && typeof result.body.error === 'string' ? result.body.error : 'request-failed'
         setCriticalBusy(false)
         setCriticalError('Critical only failed: ' + error)
       }
@@ -2441,6 +2462,7 @@ window.__ModuleLoader__.load({
       const [writable, setWritable] = useState(false)
       const [status, setStatus] = useState('')
       const [saving, setSaving] = useState(false)
+      const [revision, setRevision] = useState<number | undefined>(undefined)
       const [updateInfo, setUpdateInfo] = useState<UpdateStatusView | null>(null)
       const [updateBusy, setUpdateBusy] = useState(false)
       const [updateMessage, setUpdateMessage] = useState('')
@@ -2452,9 +2474,13 @@ window.__ModuleLoader__.load({
       const [metricsData, setMetricsData] = useState<LocalMetricsPayload | null>(null)
       const [metricsError, setMetricsError] = useState('')
       const [reconnectCheck, setReconnectCheck] = useState(0)
+      const [staleConflict, setStaleConflict] = useState(false)
+      const [reloadRequest, setReloadRequest] = useState(0)
       const generation = useRef(0)
       const metricsGeneration = useRef(0)
       const mounted = useRef(true)
+      const stalePending = useRef(false)
+      const forceReload = useRef(false)
 
       useEffect(() => () => {
         mounted.current = false
@@ -2464,11 +2490,13 @@ window.__ModuleLoader__.load({
       useEffect(() => connectionReset.subscribe(() => setReconnectCheck((value) => value + 1)), [])
 
       useEffect(() => {
-        const refresh = async () => {
+        const refresh = async (force: boolean) => {
+          if (stalePending.current && !force) return
           const id = generation.current + 1
           generation.current = id
           const payload = await fetchConfig()
           if (!mounted.current || id !== generation.current || payload === null) return
+          setRevision(configRevision(payload.revision))
           setConfig(payload.config)
           setCatalog(payload.catalog || { providers: [] })
           setWritable(payload.writable === true)
@@ -2489,11 +2517,18 @@ window.__ModuleLoader__.load({
               : String(DEFAULT_MAX_REVIEWER_CALLS_PER_HOUR),
             criticalOnly: payload.config.criticalOnly === true,
           })
+          if (force) {
+            stalePending.current = false
+            setStaleConflict(false)
+            setStatus('')
+          }
         }
-        refresh()
-        const onFocus = () => refresh()
+        const force = forceReload.current
+        forceReload.current = false
+        refresh(force)
+        const onFocus = () => { refresh(false) }
         const onVisibility = () => {
-          if (typeof document === 'undefined' || document.visibilityState === 'visible') refresh()
+          if (typeof document === 'undefined' || document.visibilityState === 'visible') refresh(false)
         }
         if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
           window.addEventListener('focus', onFocus)
@@ -2509,7 +2544,7 @@ window.__ModuleLoader__.load({
             document.removeEventListener('visibilitychange', onVisibility)
           }
         }
-      }, [reconnectCheck])
+      }, [reconnectCheck, reloadRequest])
 
       const providers = catalogProviders(catalog)
       const models = catalogModels(catalog, form.provider)
@@ -2519,6 +2554,12 @@ window.__ModuleLoader__.load({
       function update(field: keyof SettingsForm, value: unknown) {
         setForm((current) => ({ ...current, [field]: value }))
         setStatus('')
+      }
+
+      function reload() {
+        if (saving) return
+        forceReload.current = true
+        setReloadRequest((value) => value + 1)
       }
 
       async function save() {
@@ -2543,6 +2584,7 @@ window.__ModuleLoader__.load({
           payload.provider = form.provider
           payload.model = form.model
         }
+        if (revision !== undefined) payload.expectedRevision = revision
         setSaving(true)
         setStatus('Saving…')
         const id = generation.current + 1
@@ -2551,7 +2593,10 @@ window.__ModuleLoader__.load({
         if (!mounted.current || id !== generation.current) return
         setSaving(false)
         if (result.ok && result.body && result.body.ok === true) {
+          stalePending.current = false
+          setStaleConflict(false)
           setStatus('Saved')
+          setRevision(configRevision(result.body.revision))
           if (result.body.config) {
             const saved = result.body.config
             setConfig(saved)
@@ -2563,9 +2608,14 @@ window.__ModuleLoader__.load({
             }))
           }
           if (result.body.catalog) setCatalog(result.body.catalog)
+          announceConfigChanged()
           return
         }
         const error = result.body && typeof result.body.error === 'string' ? result.body.error : 'request-failed'
+        if (error === 'stale-config') {
+          stalePending.current = true
+          setStaleConflict(true)
+        }
         setStatus(`Save failed: ${error}`)
       }
 
@@ -2870,6 +2920,9 @@ window.__ModuleLoader__.load({
           ' Critical only'),
         h('button', { type: 'button', style: BUTTON_STYLE, disabled: disabled || saving, onClick: save }, 'Save'),
         status !== '' ? h('p', { style: { margin: '4px 0 0', fontSize: 12, opacity: 0.8 } }, status) : null,
+        staleConflict ? h('div', { style: { margin: '4px 0 0' } },
+          h('p', { style: { margin: 0, fontSize: 12, opacity: 0.8 } }, 'Settings changed elsewhere. Reload is required. Your edits stay in the form; Reload fetches the current settings and replaces them only when you click it.'),
+          h('button', { type: 'button', style: BUTTON_STYLE, disabled: saving, onClick: reload }, 'Reload')) : null,
         disabled ? h('p', { style: { margin: '4px 0 0', fontSize: 12, opacity: 0.8 } }, 'Host settings are read-only, so this form cannot save.') : null,
         h('fieldset', { disabled, style: { border: 'none', margin: '14px 0 0', padding: 0 } },
           h('legend', { style: { fontSize: 12, opacity: 0.8, padding: 0 } }, 'Updates'),

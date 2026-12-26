@@ -61,6 +61,10 @@ function makeCtx(services = {}) {
     listeners,
     injected,
     fetchRoutes,
+    effectDisposer(label) {
+      const entry = disposers.find((candidate) => candidate.label === label)
+      return entry === undefined ? undefined : entry.disposer
+    },
     disposeAll() {
       for (const { disposer } of disposers) disposer()
       disposers.length = 0
@@ -414,9 +418,9 @@ test('the authenticated self-check route reports only the bounded running plugin
   const body = await response.json()
   assert.equal(body.ok, true)
   assert.equal(body.authTransport, 'host-authenticated-connection')
-  assert.equal(body.pluginVersion, '0.9.0')
-  assert.equal(body.runtimeVersion, '0.9.0')
-  assert.equal(body.installedVersion, '0.9.0')
+  assert.equal(body.pluginVersion, '0.9.1')
+  assert.equal(body.runtimeVersion, '0.9.1')
+  assert.equal(body.installedVersion, '0.9.1')
   assert.equal(body.runtimeStatus, 'idle')
   assert.equal(body.reviewerMode, 'balanced')
   assert.equal(body.healthy, true)
@@ -1052,7 +1056,7 @@ test('the session route turns an unexpected engine failure into a bounded 500', 
   assert.deepEqual(await postResponse.json(), { ok: false, error: 'internal' })
 })
 
-test('ownership is a process-global token across fresh module imports and releases on disposal', async () => {
+test('ownership is a process-global token across fresh module imports and releases its active claim on disposal', async () => {
   const base = new URL('../lib/index.js', import.meta.url).href
   const firstModule = await import(`${base}?phase2=a`)
   const secondModule = await import(`${base}?phase2=b`)
@@ -1070,13 +1074,61 @@ test('ownership is a process-global token across fresh module imports and releas
 
   first.disposeAll()
   first.disposeAll()
-  assert.equal(globalThis[Symbol.for('dsh-double-take.reviewer-owner')], undefined, 'the released new symbol is cleared')
+  const released = globalThis[Symbol.for('dsh-double-take.reviewer-owner')]
+  assert.notEqual(released, undefined, 'the inactive released token stays as the queue carrier')
+  assert.equal(released.active, false, 'the released token is inactive')
   const third = makeCtx({ llm: makeLlm([]) })
   secondModule.apply(third.ctx, { provider: 'p', model: 'm' })
   assert.equal(third.listeners.length, 3, 'the released token can be claimed again')
+  const fresh = globalThis[Symbol.for('dsh-double-take.reviewer-owner')]
+  assert.notEqual(fresh, released, 'the third apply claims a fresh ownership token')
+  assert.equal(fresh.active, true, 'the fresh ownership token is active')
 
   third.disposeAll()
   second.disposeAll()
+})
+
+test('a stale disposer cannot deactivate a newer ownership token', async () => {
+  const { releaseOwnership } = await import('../lib/index.js')
+  assert.equal(typeof releaseOwnership, 'function', 'the release ownership seam is exported')
+  const registryKey = Symbol.for('dsh-double-take.reviewer-owner')
+  const first = makeCtx({ llm: makeLlm([]) })
+  const third = makeCtx({ llm: makeLlm([]) })
+  let thirdToken
+  try {
+    apply(first.ctx, { provider: 'p', model: 'm' })
+    const firstTeardown = first.effectDisposer('dsh-double-take: teardown')
+    assert.equal(typeof firstTeardown, 'function', 'the first owner has a teardown closure')
+    const firstToken = globalThis[registryKey]
+    assert.notEqual(firstToken, undefined)
+    assert.equal(firstToken.active, true)
+
+    // Hand the slot over without consuming the first teardown closure, so the
+    // captured closure is still live when the third owner claims its token.
+    releaseOwnership(firstToken)
+    assert.equal(firstToken.active, false)
+    assert.equal(globalThis[registryKey], firstToken, 'release leaves the inactive token as the queue carrier')
+
+    apply(third.ctx, { provider: 'p', model: 'm' })
+    assert.equal(third.listeners.length, 3)
+    thirdToken = globalThis[registryKey]
+    assert.notEqual(thirdToken, firstToken, 'the third apply claims a fresh ownership token')
+    assert.equal(thirdToken.active, true)
+
+    firstTeardown()
+    assert.equal(globalThis[registryKey], thirdToken, 'the stale disposer cannot clear the newer token')
+    assert.equal(thirdToken.active, true, 'the stale disposer cannot deactivate the newer token')
+    assert.equal(third.listeners.length, 3, 'the newer owner keeps its listeners')
+
+    const foreign = { active: true, queue: Promise.resolve() }
+    releaseOwnership(foreign)
+    assert.equal(foreign.active, true, 'release ignores a token the registry does not own')
+  } finally {
+    third.disposeAll()
+    first.disposeAll()
+  }
+  assert.equal(globalThis[registryKey], thirdToken, 'disposal leaves the inactive carrier in the registry')
+  assert.equal(thirdToken.active, false)
 })
 
 // --- Phase 3: the live config route and the settings integration ---
@@ -1586,8 +1638,9 @@ test('knew_it and delivery write topicMemory through settings.update merge and f
     const acknowledged = JSON.parse(acknowledgedWrite.patch.topicMemory)
     assert.equal(acknowledged.version, 1)
     assert.equal(acknowledged.topics.length, 1)
-    assert.ok(acknowledged.topics[0].tokens.includes('cache'))
-    assert.equal(acknowledgedWrite.patch.topicMemory.includes('cache invalidation race corrupts reads'), false, 'the durable blob stores reconstructable topic words but not the full note text or excerpt')
+    const acknowledgedTokens = acknowledged.topics[0].tokens
+    assert.ok(acknowledgedTokens.includes('cache'))
+    assert.equal(acknowledgedTokens.join(' '), 'the cache invalidation race corrupts reads', 'durable topic tokens reconstruct the normalized acknowledged note body')
   } finally {
     harness.disposeAll()
   }
@@ -1619,6 +1672,77 @@ test('knew_it and delivery write topicMemory through settings.update merge and f
     assert.deepEqual(await resolved.json(), { ok: true, resolved: true, resolution: 'knew_it' })
   } finally {
     rejecting.disposeAll()
+  }
+})
+
+test('short CJK note tokens can reproduce the acknowledged note body while local metrics stay text-free', async () => {
+  const noteText = '请先备份数据库。'
+  const normalizedNote = '请先备份数据库'
+  const writes = []
+  const settings = {
+    update(key, patch) {
+      writes.push({ key, patch })
+      return Promise.resolve()
+    },
+    replace() {
+      return Promise.resolve()
+    },
+  }
+  const harness = makeCtx({ llm: makeLlm([JSON.stringify({ note: noteText, importance: 'high' })]), settings })
+  try {
+    apply(harness.ctx, { provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1 })
+    harness.runInjections()
+    const listener = listenerOf(harness, 'session/event')
+    const session = sessionWith('c1', 1, 'done')
+    listener(session, session.lastEvent)
+    await settle()
+
+    const fieldWrites = (field) => writes.filter((write) => write.key === 'double-take' && write.patch && Object.keys(write.patch).length === 1 && write.patch[field] !== undefined)
+    const notesRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/notes')
+    const dismissRoute = harness.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/dismiss')
+    const listed = await (await notesRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/notes?sessionId=c1', { method: 'GET' }))).json()
+    assert.equal(listed.notes.length, 1)
+    assert.equal(listed.notes[0].note, noteText)
+    const resolved = await dismissRoute.fetch(new Request('http://127.0.0.1/api/dsh-double-take/dismiss', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: 'c1', noteId: listed.notes[0].id, action: 'knew_it' }),
+    }))
+    assert.deepEqual(await resolved.json(), { ok: true, resolved: true, resolution: 'knew_it' })
+
+    const acknowledgedWrite = await waitFor(() => {
+      const topicWrites = fieldWrites('topicMemory')
+      const last = topicWrites[topicWrites.length - 1]
+      return last && JSON.parse(last.patch.topicMemory).topics.length === 1 ? last : undefined
+    }, 'knew_it must persist the acknowledged topic tokens')
+    const acknowledged = JSON.parse(acknowledgedWrite.patch.topicMemory)
+    assert.equal(acknowledged.version, 1)
+    assert.equal(acknowledged.topics.length, 1)
+    const tokens = acknowledged.topics[0].tokens
+    assert.deepEqual(tokens, [normalizedNote], 'the short CJK note becomes one token equal to its normalized body')
+    assert.equal(tokens.join(' '), normalizedNote)
+    assert.ok(acknowledgedWrite.patch.topicMemory.includes(normalizedNote), 'the stored topic tokens contain the whole normalized note body')
+
+    const metricsBlob = await waitFor(() => {
+      const localWrites = fieldWrites('localMetrics')
+      const last = localWrites[localWrites.length - 1]
+      return last && parseMetrics(last.patch.localMetrics).notes.knew_it === 1 ? last.patch.localMetrics : undefined
+    }, 'knew_it must persist the local metrics reaction')
+    assert.equal(parseMetrics(metricsBlob).notes.shown, 1)
+    assert.equal(parseMetrics(metricsBlob).notes.knew_it, 1)
+    for (const write of fieldWrites('localMetrics')) {
+      assert.equal(write.patch.localMetrics.includes(noteText), false, 'local metrics never store the CJK note text')
+      assert.equal(write.patch.localMetrics.includes(normalizedNote), false, 'local metrics never store the normalized CJK note body')
+    }
+    assert.equal(metricsBlob.includes(noteText), false, 'the persisted local metrics blob stays text-free')
+    assert.equal(metricsBlob.includes(normalizedNote), false, 'the persisted local metrics blob stays text-free after normalization')
+    for (const write of writes) {
+      assert.equal(write.key, 'double-take')
+      assert.equal(Object.keys(write.patch).length, 1)
+      assert.ok(Object.hasOwn(write.patch, 'topicMemory') || Object.hasOwn(write.patch, 'localMetrics'), 'settings.update merges exactly one persisted field')
+    }
+  } finally {
+    harness.disposeAll()
   }
 })
 
@@ -1761,6 +1885,62 @@ test('Config normalizes an oversized stored localMetrics value and apply activat
   }
 })
 
+test('Config resets corrupt and oversized topicMemory so apply still registers routes', async () => {
+  const seeded = JSON.stringify({
+    version: 1,
+    topics: [{ tokens: ['cache', 'invalidation', 'race'], addedAt: 1700000000000, lastMatchAt: 1700000000000, matches: 0 }],
+    seen: [],
+  })
+  const base = {
+    provider: 'p',
+    model: 'm',
+    minDeltaChars: 3,
+    cooldownTurns: 2,
+    autoCheckUpdates: false,
+  }
+  const valid = Config({ ...base, topicMemory: seeded })
+  assert.equal(valid.topicMemory.get(), seeded, 'a valid stored blob is unchanged')
+  assert.equal(Config({ ...base, topicMemory: 'y'.repeat(8192) }).topicMemory.get(), 'y'.repeat(8192), 'a string at the limit is unchanged')
+
+  for (const corrupt of ['x'.repeat(8193), 7, { topics: [] }, [], null]) {
+    const validated = Config({ ...base, topicMemory: corrupt })
+    assert.equal(validated.topicMemory.get(), '', `corrupt topicMemory ${JSON.stringify(corrupt)} normalizes to empty`)
+  }
+
+  for (const corrupt of ['x'.repeat(8193), 7, { topics: [] }, [], null]) {
+    const updates = []
+    const settings = {
+      update(key, patch) {
+        updates.push({ key, patch })
+        return Promise.resolve()
+      },
+      replace() {
+        return Promise.resolve()
+      },
+    }
+    const validated = Config({ ...base, topicMemory: corrupt })
+    const harness = makeCtx({ llm: makeLlm([]), settings })
+    try {
+      apply(harness.ctx, validated)
+      harness.runInjections()
+      const routes = new Map(harness.fetchRoutes.map((route) => [route.path, route]))
+      for (const path of ['/api/dsh-double-take/notes', '/api/dsh-double-take/config', '/api/dsh-double-take/metrics']) {
+        assert.notEqual(routes.get(path), undefined, `plugin activation registers ${path} for corrupt topicMemory ${JSON.stringify(corrupt)}`)
+      }
+      const response = await routes.get('/api/dsh-double-take/config').fetch(new Request('http://127.0.0.1/api/dsh-double-take/config', { method: 'GET' }))
+      assert.equal(response.status, 200)
+      const body = await response.json()
+      assert.equal(body.config.provider, 'p')
+      assert.equal(body.config.model, 'm')
+      assert.equal(body.config.minDeltaChars, 3)
+      assert.equal(body.config.cooldownTurns, 2)
+      assert.equal(updates.length, 0, 'normalization alone does not write settings')
+    } finally {
+      harness.disposeAll()
+    }
+  }
+})
+
 test('apply serializes metrics, topicMemory, and config writes in submission order and drains a coalesced metrics blob after the config replace', async () => {
   const calls = []
   const settings = {
@@ -1846,6 +2026,178 @@ test('apply serializes metrics, topicMemory, and config writes in submission ord
     assert.equal(calls.length, 4)
   } finally {
     harness.disposeAll()
+  }
+})
+
+test("a new apply instance waits for the previous owner's in-flight row write before writing its newer metrics", async () => {
+  const row = { localMetrics: '' }
+  const updates = []
+  let releaseFirst
+  const settings = {
+    update(key, patch) {
+      updates.push({ key, patch })
+      const commit = () => Object.assign(row, patch)
+      if (patch.localMetrics !== undefined && releaseFirst === undefined) {
+        return new Promise((resolve) => {
+          releaseFirst = () => {
+            commit()
+            resolve()
+          }
+        })
+      }
+      commit()
+      return Promise.resolve()
+    },
+    replace() {
+      throw new Error('the review path must not replace the row')
+    },
+  }
+  const seed = createMetricsAccumulator('', { now: () => 1000 })
+  seed.recordReviewJob()
+  const seededBlob = seed.serialized()
+  const oldLlm = makeLlm([])
+  const newLlm = makeLlm([])
+  const first = makeCtx({ llm: oldLlm, settings })
+  const second = makeCtx({ llm: newLlm, settings })
+  try {
+    apply(first.ctx, { provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1 })
+    const firstListener = listenerOf(first, 'session/event')
+    const firstSession = sessionWith('old-owner-a', 1, 'done')
+    firstListener(firstSession, firstSession.lastEvent)
+    await waitFor(() => releaseFirst !== undefined, 'the old owner metrics write is in flight')
+    assert.equal(updates.length, 1)
+    assert.equal(updates[0].key, 'double-take')
+    assert.deepEqual(Object.keys(updates[0].patch), ['localMetrics'])
+    assert.equal(parseMetrics(updates[0].patch.localMetrics).reviews.jobs, 1)
+    await waitFor(() => oldLlm.calls.length === 1, 'the old owner review started')
+    await settle()
+    await settle()
+    first.disposeAll()
+
+    apply(second.ctx, {
+      provider: 'p',
+      model: 'm',
+      minDeltaChars: 0,
+      cooldownTurns: 1,
+      localMetrics: seededBlob,
+    })
+    const secondListener = listenerOf(second, 'session/event')
+    const secondSession = sessionWith('new-owner-a', 1, 'done')
+    secondListener(secondSession, secondSession.lastEvent)
+    await waitFor(() => newLlm.calls.length === 1, 'the new owner review started while the old write is pending')
+    await settle()
+    await settle()
+    assert.equal(updates.length, 1, 'the new owner metrics write waits behind the old owner in-flight write')
+
+    releaseFirst()
+    await waitFor(() => {
+      const snapshot = parseMetrics(row.localMetrics)
+      return snapshot.reviews.jobs === 2 && snapshot.reviews.outcomes.silent === 1
+    }, 'the new owner metrics write lands after the old write settles')
+    assert.equal(parseMetrics(updates[0].patch.localMetrics).reviews.jobs, 1)
+    for (const update of updates.slice(1)) {
+      assert.equal(update.key, 'double-take')
+      assert.deepEqual(Object.keys(update.patch), ['localMetrics'])
+      assert.equal(parseMetrics(update.patch.localMetrics).reviews.jobs, 2)
+    }
+    assert.equal(parseMetrics(row.localMetrics).reviews.jobs, 2)
+    assert.equal(parseMetrics(row.localMetrics).reviews.outcomes.silent, 1)
+  } finally {
+    if (releaseFirst !== undefined) releaseFirst()
+    first.disposeAll()
+    second.disposeAll()
+  }
+})
+
+test('a stale queued write from a disposed apply instance never reaches settings and the new owner remains last', async () => {
+  const row = { localMetrics: '', topicMemory: '' }
+  const updates = []
+  let releaseFirst
+  const settings = {
+    update(key, patch) {
+      updates.push({ key, patch })
+      const commit = () => Object.assign(row, patch)
+      if (patch.localMetrics !== undefined && releaseFirst === undefined) {
+        return new Promise((resolve) => {
+          releaseFirst = () => {
+            commit()
+            resolve()
+          }
+        })
+      }
+      commit()
+      return Promise.resolve()
+    },
+    replace() {
+      throw new Error('the review path must not replace the row')
+    },
+  }
+  const seed = createMetricsAccumulator('', { now: () => 1000 })
+  seed.recordReviewJob()
+  const seededBlob = seed.serialized()
+  const oldLlm = makeLlm(['{"note":"The cache invalidation race corrupts reads.","importance":"high"}'])
+  const newLlm = makeLlm([])
+  const first = makeCtx({ llm: oldLlm, settings })
+  const second = makeCtx({ llm: newLlm, settings })
+  try {
+    apply(first.ctx, { provider: 'p', model: 'm', minDeltaChars: 0, cooldownTurns: 1 })
+    first.runInjections()
+    const notesRoute = first.fetchRoutes.find((route) => route.path === '/api/dsh-double-take/notes')
+    assert.notEqual(notesRoute, undefined)
+    const notesUrl = 'http://127.0.0.1/api/dsh-double-take/notes?sessionId=old-owner-b'
+    const firstListener = listenerOf(first, 'session/event')
+    const firstSession = sessionWith('old-owner-b', 1, 'done')
+    firstListener(firstSession, firstSession.lastEvent)
+    await waitFor(() => releaseFirst !== undefined, 'the old owner metrics write is in flight')
+    await waitFor(async () => {
+      const listed = await (await notesRoute.fetch(new Request(notesUrl, { method: 'GET' }))).json()
+      return listed.notes.length === 1
+    }, 'the old owner note is delivered while its metrics write is pending')
+    await settle()
+    await settle()
+    assert.equal(updates.length, 1, 'the old owner topic memory write is queued behind the held metrics write')
+    assert.deepEqual(Object.keys(updates[0].patch), ['localMetrics'])
+    assert.equal(parseMetrics(updates[0].patch.localMetrics).reviews.jobs, 1)
+    first.disposeAll()
+
+    apply(second.ctx, {
+      provider: 'p',
+      model: 'm',
+      minDeltaChars: 0,
+      cooldownTurns: 1,
+      localMetrics: seededBlob,
+    })
+    const secondListener = listenerOf(second, 'session/event')
+    const secondSession = sessionWith('new-owner-b', 1, 'done')
+    secondListener(secondSession, secondSession.lastEvent)
+    await waitFor(() => newLlm.calls.length === 1, 'the new owner review started while the old write is pending')
+    await settle()
+    await settle()
+    assert.equal(updates.length, 1, 'the new owner write waits behind the old owner queue')
+    assert.equal(row.topicMemory, '')
+
+    releaseFirst()
+    await waitFor(() => {
+      const snapshot = parseMetrics(row.localMetrics)
+      return snapshot.reviews.jobs === 2 && snapshot.reviews.outcomes.silent === 1
+    }, 'the new owner metrics write becomes the final row state')
+    for (const update of updates) {
+      assert.equal(update.key, 'double-take')
+      assert.deepEqual(Object.keys(update.patch), ['localMetrics'], 'a stale topicMemory write never reaches settings')
+    }
+    assert.equal(parseMetrics(updates[0].patch.localMetrics).reviews.jobs, 1)
+    for (const update of updates.slice(1)) {
+      assert.equal(parseMetrics(update.patch.localMetrics).reviews.jobs, 2)
+    }
+    await settle()
+    await settle()
+    assert.equal(row.topicMemory, '')
+    assert.equal(parseMetrics(row.localMetrics).reviews.jobs, 2)
+    assert.equal(parseMetrics(row.localMetrics).reviews.outcomes.silent, 1)
+  } finally {
+    if (releaseFirst !== undefined) releaseFirst()
+    first.disposeAll()
+    second.disposeAll()
   }
 })
 

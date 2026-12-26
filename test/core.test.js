@@ -509,6 +509,21 @@ test('dedupeKey normalizes case, punctuation, and whitespace', () => {
   assert.equal(dedupeKey('  !!!  '), '!!!')
 })
 
+test('dedupeKey keeps distinct non-English notes with the same digit', () => {
+  const first = '缓存命中率只有 1 个'
+  const second = '第二个参数从 1 开始'
+  assert.notEqual(dedupeKey(first), dedupeKey(second))
+  assert.equal(dedupeKey(first), dedupeKey(`  ${first}  `))
+  assert.equal(dedupeKey('q\u0301'), 'q\u0301')
+  assert.equal(dedupeKey('Use HTTPS!!'), 'use https')
+  assert.equal(dedupeKey('use-https'), 'use https')
+  assert.equal(dedupeKey(''), '')
+  assert.equal(dedupeKey('   '), '')
+  assert.equal(dedupeKey(null), '')
+  assert.equal(dedupeKey('!!!'), '!!!')
+  assert.equal(dedupeKey('  !!!  '), '!!!')
+})
+
 test('textOfBlocks and messageText read only visible text', () => {
   assert.equal(textOfBlocks([{ type: 'text', text: 'a' }, { type: 'reasoning', text: 'hidden' }, { type: 'text', text: 'b' }]), 'a\nb')
   assert.deepEqual(messageText(userEvent(1, ' hi ')), { role: 'user', text: 'hi' })
