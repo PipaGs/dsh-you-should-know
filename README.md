@@ -2,6 +2,8 @@
 
 [English](./README.md) | [Russian](./README.ru.md) | [Simplified Chinese](./README.zh-CN.md) | [Spanish](./README.es.md)
 
+[![npm package](https://img.shields.io/npm/v/dsh-double-take?label=npm)](https://www.npmjs.com/package/dsh-double-take)
+
 A quiet, **human-only** second-opinion watcher for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 
 A separate reviewer model reads each completed root turn and shows a dismissible note card above the composer when the human likely missed something important; nothing enters the agent's context.
